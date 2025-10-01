@@ -3,69 +3,51 @@ import math as Math
 
 def role_assignment(teammate_positions, formation_positions):
 
-    point_preferences = {0: None, 1: None, 2: None, 3: None}
-    keys_preferences = {0: None, 1: None, 2: None, 3: None}
-    unmatched_players = [0, 1, 2, 3]
+    point_preferences = {1: None, 2: None, 3: None, 4: None, 5: None}
+    keys_preferences = {0: None, 1: None, 2: None, 3: None, 4: None}
+    unmatched_players = [1, 2, 3, 4, 5]
 
-
-    players_preferenced_point = []
-    formation_preferences_point = []
-
+    players_preferenced_indices = []
+    formation_preferences_indices = []
 
     for x in teammate_positions:
         distances = []
         for y in formation_positions:
             distances.append(((x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2) ** 0.5)
-        sorted_pairs = sorted(zip(distances, formation_positions), key=lambda x: x[0])
-        sorted_distances, sorted_coordinates = zip(*sorted_pairs)
-        players_preferenced_point.append(sorted_coordinates)
-
+        sorted_indices = sorted(range(len(distances)), key=lambda i: distances[i])
+        players_preferenced_indices.append(sorted_indices)
 
     for x in formation_positions:
         distances = []
         for y in teammate_positions:
             distances.append(((x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2) ** 0.5)
-        sorted_pairs = sorted(zip(distances, teammate_positions), key=lambda x: x[0])
-        sorted_distances, sorted_coordinates = zip(*sorted_pairs)
-        formation_preferences_point.append(sorted_coordinates)
-
-
-
+        sorted_indices = sorted(range(len(distances)), key=lambda i: distances[i])
+        formation_preferences_indices.append(sorted_indices)
 
     while unmatched_players:
         player_index = unmatched_players.pop(0)
-        player_position = teammate_positions[player_index]
+        player_list_index = player_index - 1
 
-
-        for preferred_formation in players_preferenced_point[player_index]:
-            formation_index = formation_positions.index(preferred_formation)
-
-
-            if formation_index not in point_preferences.values():
-
-                point_preferences[player_index] = formation_index
-
-                keys_preferences[formation_index] = player_index
+        for formation_idx in players_preferenced_indices[player_list_index]:
+            if keys_preferences[formation_idx] is None:
+                point_preferences[player_index] = formation_idx
+                keys_preferences[formation_idx] = player_index
                 break  
             else:
-                current_player = keys_preferences[formation_index]
-                current_player_rank = formation_preferences_point[formation_index].index(teammate_positions[current_player])
-                new_player_rank = formation_preferences_point[formation_index].index(player_position)
+                current_player = keys_preferences[formation_idx]
+                current_player_list_index = current_player - 1
+                current_player_rank = formation_preferences_indices[formation_idx].index(current_player_list_index)
+                new_player_rank = formation_preferences_indices[formation_idx].index(player_list_index)
 
                 if new_player_rank < current_player_rank:
-
-                    point_preferences[player_index] = formation_index
-                    keys_preferences[formation_index] = player_index
-
+                    point_preferences[player_index] = formation_idx
+                    keys_preferences[formation_idx] = player_index
                     unmatched_players.append(current_player)
                     break  
 
-
-    for x in range(5):
-        idx = point_preferences.get(x)
-        if idx is not None:
-            point_preferences[x] = formation_positions[idx]
+    for player_idx in point_preferences:
+        formation_idx = point_preferences[player_idx]
+        if formation_idx is not None:
+            point_preferences[player_idx] = formation_positions[formation_idx]
 
     return point_preferences
-
-

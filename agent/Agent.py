@@ -6,7 +6,7 @@ import numpy as np
 from strategy.Assignment import role_assignment 
 from strategy.Strategy import Strategy 
 
-from formation.Formation import GenerateBasicFormation
+from formation.Formation import GenerateFormation
 
 
 class Agent(Base_Agent):
@@ -223,7 +223,7 @@ class Agent(Base_Agent):
         else:
             drawer.clear("status")
 
-        formation_positions = GenerateBasicFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
+        formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
         point_preferences = role_assignment(strategyData.teammate_positions, formation_positions)
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
         strategyData.my_desried_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)

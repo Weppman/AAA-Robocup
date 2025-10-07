@@ -45,9 +45,15 @@ def role_assignment(teammate_positions, formation_positions):
                     unmatched_players.append(current_player)
                     break  
 
+    
+    formation_preferences = point_preferences
+
     for player_idx in point_preferences:
         formation_idx = point_preferences[player_idx]
         if formation_idx is not None:
             point_preferences[player_idx] = formation_positions[formation_idx]
 
-    return point_preferences
+
+
+
+    return point_preferences, formation_preferences

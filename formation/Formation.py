@@ -14,9 +14,18 @@ def GenerateFormation(gameState, ballPosition, world):
         return their_kickoff()
     elif(gameState == world.M_OUR_FREE_KICK):
         return our_free_kick(ballPosition)
+    elif(gameState == world.M_OUR_GOAL_KICK):
+        return our_goal_kick(ballPosition)
     elif(gameState == world.M_PLAY_ON):
         return play_on()
-
+    else:
+        return [
+            np.array([-13,0]),
+            np.array([-7.5, -4]),
+            np.array([-7.5, 4]),
+            np.array([-2, 2]),
+            np.array([-2, -2])
+            ]
 
 
 def our_kickoff():
@@ -42,7 +51,7 @@ def their_kickoff():
 def play_on():
 
     formation = [
-        np.array([-11, 0]),    # Goalkeeper
+        np.array([-13, 0]),    # Goalkeeper
         np.array([-10, -5]),  # Left Defender
         np.array([3, 8]),   # Right Defender
         np.array([2, 5]),    # Forward Left
@@ -56,7 +65,7 @@ def our_corner(ballPosition):
             np.array([-13,0]),
             np.array([9, -4]),
             np.array([9, 4]),
-            np.array(ballPosition),
+            np.array([ballPosition[0] - 0.2, ballPosition[1]]),
             np.array([12.5, -5])
         ]  
     else:
@@ -64,7 +73,7 @@ def our_corner(ballPosition):
             np.array([-13,0]),
             np.array([9, -4]),
             np.array([9, 4]),
-            np.array(ballPosition),
+            np.array([ballPosition[0] - 0.2, ballPosition[1]]),
             np.array([12.5, 5])
         ]  
     return formation
@@ -80,6 +89,16 @@ def our_free_kick(ballPosition):
         np.array([max([ballPosition[0]-4, -14.5]), min([ballPosition[1]+5, 14.5])]),
         np.array([ballPosition[0]-0.2, ballPosition[1]] ),
         np.array(attacker_pos)
+    ]
+    return formation
+
+def our_goal_kick(ballPosition):
+    formation = [
+        np.array([-13, 0]),    # Goalkeeper
+        np.array([-7.5, -4]),
+        np.array([-7.5, 4]),
+        np.array([-2, 2]),
+        np.array([-2, -2])
     ]
     return formation
 #add gradient to goal stand behind ball in free kick

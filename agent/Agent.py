@@ -205,6 +205,20 @@ class Agent(Base_Agent):
             self.fat_proxy_cmd = ""
 
 
+    def players_by_distance(point_preferences, ball_pos):
+        distances = []
+
+        for player_num, pos in point_preferences.items():
+            distance = ((pos[0] - ball_pos[0])**2 + (pos[1] - ball_pos[1])**2) ** 0.5
+            distances.append((distance, player_num))  # Store (distance, player_num) for sorting
+
+        distances.sort()  # Sorts by distance (first item in tuple)
+        
+        sorted_players = [player_num for _, player_num in distances]
+
+        return sorted_players
+
+
 
 
 
@@ -222,7 +236,7 @@ class Agent(Base_Agent):
             drawer.clear("status")
 
         formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
-        point_preferences = role_assignment(strategyData.teammate_positions, formation_positions)
+        point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions)
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
         strategyData.my_desried_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
 
@@ -234,12 +248,27 @@ class Agent(Base_Agent):
         if not strategyData.IsFormationReady(point_preferences):
             return self.move(strategyData.my_desired_position, orientation=strategyData.my_desried_orientation)
 
+        ball_pos = strategyData.world.ball_abs_pos[:2]
+        my_number = strategyData.player_unum
+        teammate_positions = strategyData.teammate_positions
+        opponent_positions = strategyData.opponent_positions
 
         if(strategyData.play_mode == self.world.M_PLAY_ON):
-            if(formation_positions[strategyData] == 1):
-                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.world.ball_abs_pos[:2])
-                position = self.getPositionOnLine([-15,0], strategyData.world.ball_abs_pos[:2], 10)
+            if(formation_number[my_number] == 1):
+                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
+                position = self.getPositionOnLine([-15,0], ball_pos, 10)
                 return self.move(position, orientation)
+            closest_player_too_ball = self.distance_from_ball(point_preferences, ball_pos)
+
+            if(formation_number[my_number] == closest_player_too_ball[0]):
+                h = 5                
+            else:
+                strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(point_preferences[closest_player_too_ball[0]])
+                return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
+            
+            
+
+
             
         # elif(strategyData.play_mode == self.world.M_OUR_FREE_KICK):
         #     if():
@@ -276,7 +305,7 @@ class Agent(Base_Agent):
 
 
 
-        return self.move(strategyData.mypos)
+        return self.move(strategyData.mypos, orientation)
     
     def getPositionOnLine(self ,pos1, pos2, percentage):
         """

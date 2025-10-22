@@ -241,7 +241,7 @@ class Agent(Base_Agent):
 
 
 
-    def get_distance(p1, p2):
+    def get_distance(self, p1, p2):
         return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
 
     def find_pass_target(self, ball_carrier, teammate_positions, enemy_positions,
@@ -288,12 +288,13 @@ class Agent(Base_Agent):
             dy = pos[1] - ball_carrier[1]
             distance = math.hypot(dx, dy)
             distances.append(distance)
-            distances.sort()
+
+        distances.sort()    
         return distances
     
     import math
 
-    def move_toward_goal(self, ball_position, goal_position, distance=2):
+    def move_toward_goal(self, ball_position, goal_position, distance=0.5):
         dx = goal_position[0] - ball_position[0]
         dy = goal_position[1] - ball_position[1]
         length = math.hypot(dx, dy)
@@ -309,109 +310,73 @@ class Agent(Base_Agent):
 
         return [new_x, new_y]
 
+    def calculate_orientation(self, ballPos, EndPos):
+        angle_rad = math.atan2(ballPos[1] - EndPos[1], ballPos[0] - ballPos[1])
+        angle_deg = math.degrees(angle_rad)
+        return angle_deg
 
-    def select_skill(self,strategyData):
-        #--------------------------------------- 2. Decide action
+    def select_skill(self, strategyData):
         drawer = self.world.draw
         path_draw_options = self.path_manager.draw_options
 
-
-        #------------------------------------------------------
-        #Role Assignment
-        if strategyData.active_player_unum == strategyData.robot_model.unum: # I am the active player 
-            drawer.annotation((0,10.5), "Role Assignment Phase" , drawer.Color.yellow, "status")
+        # Role Assignment
+        if strategyData.active_player_unum == strategyData.robot_model.unum:
+            drawer.annotation((0, 10.5), "Role Assignment Phase", drawer.Color.yellow, "status")
         else:
             drawer.clear("status")
 
+        # Formation logic
         formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
         point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions)
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
-        strategyData.my_desried_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
+        strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
+
+        drawer.line(strategyData.mypos, strategyData.my_desired_position, 2, drawer.Color.blue, "target line")
+
+        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1):
+            return self.move(strategyData.my_desired_position, orientation=strategyData.my_desired_orientation)
+
+        # Game is playing
+        if strategyData.play_mode == self.world.M_PLAY_ON:
+            ball_pos = self.world.ball_abs_pos[:2]
+            my_number = strategyData.player_unum
+            teammate_positions = strategyData.teammate_positions
+            teammate_positions = [x if x is not None else [-16, 0] for x in teammate_positions]
+            opponent_positions = strategyData.opponent_positions
+
+            opponent_positions = [x if x is not None else [25, 0] for x in opponent_positions]
+
+            closest_players_to_ball = self.players_by_distance(point_preferences, ball_pos)
+            ball_carrier = closest_players_to_ball[0]
+
+            if my_number == ball_carrier:
+
+                goal_pos = [15.5, 0]  
+
+                enemy_distances = self.get_enemy_distances(ball_pos, opponent_positions)
+                distance_to_goal = self.get_distance(ball_pos, goal_pos)
 
 
-        drawer.line(strategyData.mypos, strategyData.my_desired_position, 2,drawer.Color.blue,"target line")
+                has_clear_shot = (enemy_distances[0] > 3) and (distance_to_goal < 5)
 
-        if not strategyData.IsFormationReady(point_preferences):
-            return self.move(strategyData.my_desired_position, orientation=strategyData.my_desried_orientation)
+                if has_clear_shot:
+                    return self.kickTarget(strategyData, strategyData.mypos, goal_pos)
 
-        ball_pos = self.world.ball_abs_pos[:2]
-        my_number = strategyData.player_unum
-        teammate_positions = strategyData.teammate_positions
-        teammate_positions = [x if x is not None else [-16,0] for x in teammate_positions]
-        opponent_positions = strategyData.opponent_positions
-        opponent_positions = [x if x is not None else [16,0] for x in teammate_positions]
+                target_pos = self.move_toward_goal(ball_pos, goal_pos, distance=0)
 
-        if(strategyData.play_mode == self.world.M_PLAY_ON):
-            if(formation_number[my_number] == 0):
-                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
-                position = self.getPositionOnLine([-14.5,0], ball_pos, 10)
-                return self.move(position, orientation)
-            closest_player_too_ball = self.players_by_distance(point_preferences, ball_pos)
-            ball_carrier = closest_player_too_ball[0]
-            if(formation_number[my_number] == ball_carrier):
-                enenmy_distances = self.get_enemy_distances(ball_pos,opponent_positions)
-                if(enenmy_distances[0] < 5 ):
-                    pass_target = self.find_pass_target(ball_carrier, point_preferences, opponent_positions)
-                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(pass_target)
-
-                    return self.kick(pass_target)
-
-
-
-                else:
-                    kick_target = self.move_toward_goal(ball_pos, [15,0])
-                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget([15,0])
-
-                    return self.kick(kick_target,orientation)
-
-
-
-
+                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
+                return self.move(target_pos, orientation)
 
             else:
-                strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(point_preferences[closest_player_too_ball[0]])
+                strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(
+                    point_preferences[ball_carrier]
+                )
                 return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
-            
-            
 
 
-            
-        # elif(strategyData.play_mode == self.world.M_OUR_FREE_KICK):
-        #     if():
-
-        
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        print("Doing end of run move")
+        orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
         return self.move(strategyData.mypos, orientation)
+
     
     def getPositionOnLine(self ,pos1, pos2, percentage):
         """

@@ -7,8 +7,14 @@ def role_assignment(teammate_positions, formation_positions):
     keys_preferences = {0: None, 1: None, 2: None, 3: None, 4: None}
     unmatched_players = [1, 2, 3, 4, 5]
 
+    replacement_value_teammate = [-16,0]
+
+    teammate_positions = [x if x is not None else replacement_value_teammate for x in teammate_positions]
+
+
     players_preferenced_indices = []
     formation_preferences_indices = []
+    
 
     for x in teammate_positions:
         distances = []
@@ -46,7 +52,10 @@ def role_assignment(teammate_positions, formation_positions):
                     break  
 
     
-    formation_preferences = point_preferences
+    formation_preferences = point_preferences.copy()
+
+
+
 
     for player_idx in point_preferences:
         formation_idx = point_preferences[player_idx]

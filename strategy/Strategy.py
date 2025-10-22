@@ -21,6 +21,7 @@ class Strategy():
                                     for teammate in world.teammates
                                     ]
         
+        
         self.opponent_positions = [opponent.state_abs_pos[:2] if opponent.state_abs_pos is not None 
                                     else None
                                     for opponent in world.opponents

@@ -205,7 +205,7 @@ class Agent(Base_Agent):
             self.fat_proxy_cmd = ""
 
 
-    def players_by_distance(point_preferences, ball_pos):
+    def players_by_distance(self, point_preferences, ball_pos):
         distances = []
 
         for player_num, pos in point_preferences.items():
@@ -220,6 +220,94 @@ class Agent(Base_Agent):
 
 
 
+    def get_angle_to_players(self,ball_carrier, teammate_positions, enemy_positions):
+        teammate_angles = {}
+        enemy_angles = {}
+
+        for player_id, pos in teammate_positions.items():
+            dx = pos[0] - ball_carrier[0]
+            dy = pos[1] - ball_carrier[1]
+            angle = math.atan2(dy, dx)  
+            teammate_angles[player_id] = angle
+
+        for idx, pos in enumerate(enemy_positions):
+            dx = pos[0] - ball_carrier[0]
+            dy = pos[1] - ball_carrier[1]
+            angle = math.atan2(dy, dx)  
+            enemy_angles[idx] = angle
+
+    
+        return teammate_angles, enemy_angles
+
+
+
+    def get_distance(p1, p2):
+        return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+
+    def find_pass_target(self, ball_carrier, teammate_positions, enemy_positions,
+                        initial_angle_margin=30, min_angle_margin=0, step=-5):
+
+        # Use your existing function to get angles
+        teammate_angles, enemy_angles = self.get_angle_to_players(ball_carrier, teammate_positions, enemy_positions)
+
+        # Convert enemy_angles dict to a list of just angle values (we don't care about enemy IDs here)
+        enemy_angles = list(enemy_angles.values())
+
+        # Compute distances to teammates once
+        teammate_distances = {
+            pid: self.get_distance(ball_carrier, pos)
+            for pid, pos in teammate_positions.items()
+        }
+
+        angle_margin = initial_angle_margin
+        while angle_margin >= min_angle_margin:
+            valid_targets = []
+
+            for pid, teammate_angle in teammate_angles.items():
+                # Check if any enemy is within ±angle_margin degrees
+                is_blocked = any(
+                    abs((math.degrees(teammate_angle - enemy_angle) + 180) % 360 - 180) <= angle_margin
+                    for enemy_angle in enemy_angles
+                )
+                if not is_blocked:
+                    valid_targets.append(pid)
+
+            if valid_targets:
+                # Return the coordinates of the closest valid teammate
+                closest_pid = min(valid_targets, key=lambda pid: teammate_distances[pid])
+                return teammate_positions[closest_pid]
+
+            angle_margin += step  # Relax the constraint
+
+        return None  # No valid pass target found
+
+    def get_enemy_distances(self,ball_carrier, enemy_positions):
+        distances = []
+        for pos in enemy_positions:
+            dx = pos[0] - ball_carrier[0]
+            dy = pos[1] - ball_carrier[1]
+            distance = math.hypot(dx, dy)
+            distances.append(distance)
+            distances.sort()
+        return distances
+    
+    import math
+
+    def move_toward_goal(self, ball_position, goal_position, distance=2):
+        dx = goal_position[0] - ball_position[0]
+        dy = goal_position[1] - ball_position[1]
+        length = math.hypot(dx, dy)
+
+        if length == 0:
+            return ball_position 
+        
+        unit_dx = dx / length
+        unit_dy = dy / length
+
+        new_x = ball_position[0] + unit_dx * distance
+        new_y = ball_position[1] + unit_dy * distance
+
+        return [new_x, new_y]
 
 
     def select_skill(self,strategyData):
@@ -241,27 +329,45 @@ class Agent(Base_Agent):
         strategyData.my_desried_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
 
 
-
-
         drawer.line(strategyData.mypos, strategyData.my_desired_position, 2,drawer.Color.blue,"target line")
 
         if not strategyData.IsFormationReady(point_preferences):
             return self.move(strategyData.my_desired_position, orientation=strategyData.my_desried_orientation)
 
-        ball_pos = strategyData.world.ball_abs_pos[:2]
+        ball_pos = self.world.ball_abs_pos[:2]
         my_number = strategyData.player_unum
         teammate_positions = strategyData.teammate_positions
+        teammate_positions = [x if x is not None else [-16,0] for x in teammate_positions]
         opponent_positions = strategyData.opponent_positions
+        opponent_positions = [x if x is not None else [16,0] for x in teammate_positions]
 
         if(strategyData.play_mode == self.world.M_PLAY_ON):
-            if(formation_number[my_number] == 1):
+            if(formation_number[my_number] == 0):
                 orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
-                position = self.getPositionOnLine([-15,0], ball_pos, 10)
+                position = self.getPositionOnLine([-14.5,0], ball_pos, 10)
                 return self.move(position, orientation)
-            closest_player_too_ball = self.distance_from_ball(point_preferences, ball_pos)
+            closest_player_too_ball = self.players_by_distance(point_preferences, ball_pos)
+            ball_carrier = closest_player_too_ball[0]
+            if(formation_number[my_number] == ball_carrier):
+                enenmy_distances = self.get_enemy_distances(ball_pos,opponent_positions)
+                if(enenmy_distances[0] < 5 ):
+                    pass_target = self.find_pass_target(ball_carrier, point_preferences, opponent_positions)
+                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(pass_target)
 
-            if(formation_number[my_number] == closest_player_too_ball[0]):
-                h = 5                
+                    return self.kick(pass_target)
+
+
+
+                else:
+                    kick_target = self.move_toward_goal(ball_pos, [15,0])
+                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget([15,0])
+
+                    return self.kick(kick_target,orientation)
+
+
+
+
+
             else:
                 strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(point_preferences[closest_player_too_ball[0]])
                 return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
@@ -304,7 +410,7 @@ class Agent(Base_Agent):
 
 
 
-
+        print("Doing end of run move")
         return self.move(strategyData.mypos, orientation)
     
     def getPositionOnLine(self ,pos1, pos2, percentage):

@@ -17,7 +17,7 @@ def GenerateFormation(gameState, ballPosition, world):
     elif(gameState == world.M_OUR_GOAL_KICK):
         return our_goal_kick(ballPosition)
     elif(gameState == world.M_PLAY_ON):
-        return play_on()
+        return play_on(ballPosition)
     else:
         return [
             np.array([-13,0]),
@@ -48,14 +48,14 @@ def their_kickoff():
     ]
     return formation
 
-def play_on():
+def play_on(ballPosition):
 
     formation = [
-        np.array([-13, 0]),    # Goalkeeper
-        np.array([-10, -5]),  # Left Defender
-        np.array([3, 8]),   # Right Defender
-        np.array([2, 5]),    # Forward Left
-        np.array([12, 4])      # Forward Right
+        np.array([-14.5, 0]),    # Goalkeeper
+        np.array([ballPosition[0]-1, ballPosition[1]+2]),  # Left Defender
+        np.array([ballPosition[0]-1, ballPosition[1]-2]),   # Right Defender
+        np.array([ballPosition[0]-0.5,ballPosition[1]]),    # Forward Left
+        np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
     ]
     return formation 
 

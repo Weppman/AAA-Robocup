@@ -372,9 +372,9 @@ class Agent(Base_Agent):
         orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
         
         if self.enable_draw:
-            self.world.draw.line(my_pos, safe_target, 2, self.world.draw.Color.purple, "dribble_path")
-            self.world.draw.annotation(safe_target, "DRIBBLE TARGET", self.world.draw.Color.purple, "dribble_target")
-            self.world.draw.circle(safe_target, 0.3, 2, self.world.draw.Color.purple, "dribble_target_circle")
+            self.world.draw.line(my_pos, safe_target, 2, self.world.draw.Color.pink, "dribble_path")
+            self.world.draw.annotation(safe_target, "DRIBBLE TARGET", self.world.draw.Color.pink, "dribble_target")
+            self.world.draw.circle(safe_target, 0.3, 2, self.world.draw.Color.pink, "dribble_target_circle")
         
         return self.move(safe_target, orientation=orientation, avoid_obstacles=False)
 
@@ -689,13 +689,18 @@ class Agent(Base_Agent):
 
     def find_pass_target(self, ball_carrier_pos, teammate_positions, enemy_positions,
                     initial_angle_margin=30, min_angle_margin=0, step=-5,
-                    max_enemy_pass_distance=3.0, min_pass_distance=4.0):  # Add min_pass_distance parameter
-        
+                    max_enemy_pass_distance=3.0, min_pass_distance=4.0):
+    
         if self.enable_draw:
             drawer = self.world.draw
             drawer.clear("pass_debug")
             drawer.clear("blocked_players")
             drawer.clear("open_players")
+            # Draw minimum pass distance circle
+            drawer.circle(ball_carrier_pos, min_pass_distance, 1, drawer.Color.cyan, "min_pass_distance")
+            drawer.annotation([ball_carrier_pos[0], ball_carrier_pos[1] - min_pass_distance - 0.5], 
+                            f"MIN PASS DIST: {min_pass_distance}m", 
+                            drawer.Color.cyan, "min_pass_label")
         
         ball_carrier_pos_rounded = [round(ball_carrier_pos[0], 1), round(ball_carrier_pos[1], 1)]
         
@@ -728,6 +733,78 @@ class Agent(Base_Agent):
                 drawer.annotation(ball_carrier_pos_rounded, "NO VALID PASS TARGETS - DRIBBLE", 
                                 drawer.Color.red, "no_pass_targets")
             return None, None
+
+        # ====== MISSING LOGIC - ADD THIS PART ======
+        teammate_angles, enemy_angles_dict = self.get_angle_to_players(ball_carrier_pos_rounded, available_teammates, enemy_positions)
+        
+        enemy_data = []
+        for enemy_pos in enemy_positions:
+            if enemy_pos is None:
+                continue
+            enemy_pos_rounded = [round(enemy_pos[0], 1), round(enemy_pos[1], 1)]
+            dx = enemy_pos_rounded[0] - ball_carrier_pos_rounded[0]
+            dy = enemy_pos_rounded[1] - ball_carrier_pos_rounded[1]
+            distance = math.hypot(dx, dy)
+            angle = math.atan2(dy, dx)
+            angle_diff = abs(math.degrees(angle))  
+            if angle_diff <= 90 and distance <= 10:  
+                enemy_data.append({
+                    'pos': enemy_pos_rounded,
+                    'angle': angle,
+                    'distance': distance
+                })
+
+        if self.enable_draw:
+            for enemy in enemy_data:
+                drawer.circle(enemy['pos'], 0.3, 2, drawer.Color.red, "pass_debug")
+                drawer.annotation(enemy['pos'], f"Threat", drawer.Color.red, "pass_debug")
+
+        teammate_distances = {
+            pid: self.get_distance(ball_carrier_pos_rounded, pos)
+            for pid, pos in available_teammates.items()
+        }
+        
+        angle_margin = initial_angle_margin
+        while angle_margin >= min_angle_margin:
+            valid_targets = []
+            for pid, teammate_angle in teammate_angles.items():
+                teammate_pos = available_teammates[pid]
+                is_blocked = False
+                blocking_enemy = None
+                for enemy in enemy_data:
+                    enemy_angle = enemy['angle']
+                    enemy_pos = enemy['pos']
+                    angle_diff = abs((math.degrees(teammate_angle - enemy_angle) + 180) % 360 - 180)
+                    if angle_diff <= angle_margin:
+                        distance_to_pass_line = self.distance_to_line(ball_carrier_pos_rounded, teammate_pos, enemy_pos)
+                        if distance_to_pass_line <= max_enemy_pass_distance:
+                            is_blocked = True
+                            blocking_enemy = enemy_pos
+                            break
+                if is_blocked and self.enable_draw:
+                    drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.red, "blocked_players")
+                    drawer.annotation(teammate_pos, f"Player {pid} Blocked", drawer.Color.red, "blocked_players")
+                    if blocking_enemy:
+                        closest_point = self.get_closest_point_on_line(ball_carrier_pos_rounded, teammate_pos, blocking_enemy)
+                        drawer.line(blocking_enemy, closest_point, 1, drawer.Color.orange, "blocked_players")
+                else:
+                    valid_targets.append(pid)
+                    if self.enable_draw:
+                        drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.green_light, "open_players")
+                        drawer.annotation(teammate_pos, f"Player {pid} Open", drawer.Color.green_light, "open_players")
+            
+            if valid_targets:
+                closest_pid = min(valid_targets, key=lambda pid: teammate_distances[pid])
+                closest_pos = available_teammates[closest_pid]
+                if self.enable_draw:
+                    drawer.circle(closest_pos, 0.6, 3, drawer.Color.green, "pass_debug")
+                    drawer.annotation(closest_pos, f"PASS TO Player {closest_pid}", drawer.Color.green, "pass_debug")
+                return closest_pid, closest_pos
+            
+            angle_margin += step 
+        
+        return None, None
+        # ====== END OF MISSING LOGIC ======
     
 
     def distance_to_line(self, line_start, line_end, point):

@@ -14,9 +14,6 @@ def GenerateFormation(gameState, ballPosition, world):
     # M_BEFORE_KICKOFF = 18
     # M_GAME_OVER = 19
 
-
- 
-
     if (gameState == world.M_OUR_KICKOFF):
         return our_kickoff()
     elif (gameState == world.M_OUR_CORNER_KICK):
@@ -99,7 +96,7 @@ def our_corner(ballPosition):
         ]  
     return formation
 
-def their_corner(ballPosition): #Defo needs some work
+def their_corner(ballPosition): 
     if(ballPosition[1] > 0):
         formation = [
             np.array([-13,0]),
@@ -133,18 +130,27 @@ def our_free_kick(ballPosition):
     ]
     return formation
 
-def their_free_kick(ballPosition): #I do not know if this will work
+def their_free_kick(ballPosition):
     if line_length(ballPosition, [-15,0]) > 15:
-        defender_pos=[(ballPosition[0]+15)/3, (ballPosition[1]+0)/3]
+        defender_pos=[(ballPosition[0]-15)/3, (ballPosition[1]+0)/3]
     else:
-        defender_pos= [(ballPosition[0]+15)/2, (ballPosition[1]+0)/2 ]
-    formation = [
-        np.array([-13,0]),
-        np.array([min([ballPosition[0]+4, 14.5]), min([ballPosition[1]+5, 14.5])]),
-        np.array([min([ballPosition[0]+4, 14.5]), max([ballPosition[1]-5, -14.5])]),
-        np.array([ballPosition[0]-0.2, ballPosition[1]] ),
-        np.array(defender_pos)
-    ]
+        defender_pos= [(ballPosition[0]-15)/2, (ballPosition[1]+0)/2 ]
+    if ballPosition[1] > 0:
+        formation = [
+            np.array([-13,0]),
+            np.array([max([ballPosition[0]-4, -14.5]), max([ballPosition[1]-5, -14.5])]),
+            np.array([max([ballPosition[0]-4, -14.5]), min([ballPosition[1]+5, 14.5])]),
+            np.array([ballPosition[0]-3, ballPosition[1]-1.5] ),
+            np.array(defender_pos)
+        ]
+    else:
+        formation = [
+            np.array([-13,0]),
+            np.array([max([ballPosition[0]-4, -14.5]), max([ballPosition[1]-5, -14.5])]),
+            np.array([max([ballPosition[0]-4, -14.5]), min([ballPosition[1]+5, 14.5])]),
+            np.array([ballPosition[0]-3, ballPosition[1]+1.5] ),
+            np.array(defender_pos)
+        ]       
     return formation
 
 
@@ -158,70 +164,72 @@ def our_goal_kick(ballPosition):
     ]
     return formation
 
-def their_goal_kick(ballPosition): #Do not trust this to be final
+def their_goal_kick(ballPosition): 
     formation = [
         np.array([-13, 0]),   
-        np.array([-7.5, -4]),
-        np.array([-7.5, 4]),
-        np.array([-2, 2]),
-        np.array([-2, -2])
+        np.array([10, -4]),
+        np.array([10, 4]),
+        np.array([7, 2]),
+        np.array([7, -2])
     ]
     return formation
 
 def our_kick_in(ballPosition):
     if(ballPosition[1] > 0):
-        formation = [       #Still need to add x side for both here.
-            np.array([-13,0]),
-            np.array([ballPosition[0] +4, ballPosition[1]-2]),
-            np.array([ballPosition[0] -2, ballPosition[1]-2]),
-            np.array([ballPosition[0] - 0.2, ballPosition[1]]),
-            np.array([12.5, -5])
-        ]  
+        if (ballPosition[0] > 0):
+            formation = [
+                np.array([-13,0]),
+                np.array([ballPosition[0] +4, ballPosition[1]-2]),
+                np.array([ballPosition[0] -2, ballPosition[1]-2]),
+                np.array([ballPosition[0], ballPosition[1] + 0.2]),
+                np.array([ballPosition[0], ballPosition[1]-4])
+            ] 
+        else:
+            formation = [
+                np.array([-13,0]),
+                np.array([ballPosition[0] +4, ballPosition[1]-2]),
+                np.array([ballPosition[0] -2, ballPosition[1]-2]),
+                np.array([ballPosition[0], ballPosition[1]+0.2]),
+                np.array([ballPosition[0], ballPosition[1]-4])
+            ] 
     else:
-        formation = [
-            np.array([-13,0]),
-            np.array([ballPosition[0] +4, ballPosition[1]+2]),
-            np.array([ballPosition[0] -2, ballPosition[1]+2]),
-            np.array([ballPosition[0] - 0.2, ballPosition[1]]),
-            np.array([12.5, 5])
-        ]  
+        if (ballPosition[0] > 0):
+            formation = [
+                np.array([-13,0]),
+                np.array([ballPosition[0] +4, ballPosition[1]+2]),
+                np.array([ballPosition[0] -2, ballPosition[1]+2]),
+                np.array([ballPosition[0], ballPosition[1] - 0.2]),
+                np.array([ballPosition[0], ballPosition[1]+4])
+            ] 
+        else:
+            formation = [
+                np.array([-13,0]),
+                np.array([ballPosition[0] +4, ballPosition[1]+2]),
+                np.array([ballPosition[0] -2, ballPosition[1]+2]),
+                np.array([ballPosition[0], ballPosition[1] - 0.2]),
+                np.array([ballPosition[0], ballPosition[1]+4])
+            ] 
     return formation
 
 
 def their_kick_in(ballPosition):
     if(ballPosition[1] > 0):
-        formation = [       #Still need to add x side for both here.
+        formation = [      
             np.array([-13,0]),
             np.array([ballPosition[0] +4, ballPosition[1]-2]),
-            np.array([ballPosition[0] -2, ballPosition[1]-2]),
+            np.array([ballPosition[0], ballPosition[1]-3]),
             np.array([ballPosition[0] -4, ballPosition[1]-2]),
             np.array([ballPosition[0] -2, ballPosition[1]-4])
-        ]  
+        ]
     else:
         formation = [
             np.array([-13,0]),
             np.array([ballPosition[0] +4, ballPosition[1]+2]),
-            np.array([ballPosition[0] -2, ballPosition[1]+2]),
+            np.array([ballPosition[0], ballPosition[1]+3]),
             np.array([ballPosition[0] -4, ballPosition[1]+2]),
             np.array([ballPosition[0] -2, ballPosition[1]+4])
         ]  
-    return formation
-#add gradient to goal stand behind ball in free kick
-
-# def our_line_kick(ballPosition):
-#         if line_length(ballPosition, [15,0]) > 15:
-#         attacker_pos=[(ballPosition[0]+15)/3, (ballPosition[1]+0)/3]
-#     else:
-#         attacker_pos= [(ballPosition[0]+15)/2, (ballPosition[1]+0)/2 ]
-#     formation = [
-#         np.array([-13,0]),
-#         np.array([max([ballPosition[0]-4, -14.5]), max([ballPosition[1]-5, -14.5])]),
-#         np.array([max([ballPosition[0]-4, -14.5]), min([ballPosition[1]+5, 14.5])]),
-#         np.array([ballPosition[0]-0.2, ballPosition[1]] ),
-#         np.array(attacker_pos)
-#     ]
-#     return formation
-# #add gradient to goal stand        
+    return formation   
 
 
 def line_length(ballPosition, otherPosition):

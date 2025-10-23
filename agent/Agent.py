@@ -276,6 +276,9 @@ class Agent(Base_Agent):
         strategyData = Strategy(self.world)
         d = self.world.draw
 
+        strategyData.opponent_positions = [x if x is not None else [-16,0] for x in strategyData.opponent_positions]
+        strategyData.teammate_positions = [x if x is not None else [-16,0] for x in strategyData.teammate_positions]
+
         if strategyData.play_mode == self.world.M_GAME_OVER:
             pass
         elif strategyData.PM_GROUP == self.world.MG_ACTIVE_BEAM:
@@ -319,20 +322,89 @@ class Agent(Base_Agent):
         return closest_enemy_distance >= 5.0
 
     def execute_pass_behavior(self, strategyData):
-        """Single call to execute pass behavior - returns True if passing was initiated"""
-        if not self.should_initiate_pass(strategyData):
+        """Single call to execute pass behavior - returns True if passing was initiated, False if dribbling instead"""
+        if not (self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)):
             return False
             
         ball_pos = self.world.ball_abs_pos[:2]
+        enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
+        closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
+        
+        # Only consider passing if enemies are not too close
+        should_consider_passing = closest_enemy_distance >= 3.0
+        
+        if not should_consider_passing:
+            # Enemies too close, dribble instead
+            self.execute_dribble_behavior(strategyData)
+            return True
+        
         teammate_positions_dict = self.get_teammate_positions_dict(strategyData)
         
+        # Find pass target with minimum distance requirement
         pass_target_id, pass_target_pos = self.find_pass_target(ball_pos, teammate_positions_dict, 
-                                                              strategyData.opponent_positions)
+                                                            strategyData.opponent_positions,
+                                                            min_pass_distance=4.0)  # Enforce 4 unit minimum
         
         if pass_target_id is not None and pass_target_id != self.world.robot.unum:
             self.initiate_pass_to_player(pass_target_id, pass_target_pos, strategyData)
             return True
-        return False
+        else:
+            # No valid pass targets found - resort to dribbling
+            if self.enable_draw:
+                self.world.draw.annotation(strategyData.mypos, "NO PASS TARGETS - DRIBBLING", 
+                                        self.world.draw.Color.orange, "dribble_fallback")
+            self.execute_dribble_behavior(strategyData)
+            return True  # Still return True because we handled the situation
+
+    def execute_dribble_behavior(self, strategyData):
+        """Execute dribbling behavior when no pass targets are available"""
+        ball_pos = self.world.ball_abs_pos[:2]
+        my_pos = strategyData.mypos
+        
+        # Calculate dribble target - move toward opponent goal while maintaining ball control
+        goal_pos = [15.5, 0]
+        
+        # Move toward goal but maintain a safe distance from the ball to avoid premature kicking
+        dribble_target = self.calculate_dribble_target(my_pos, ball_pos, goal_pos)
+        
+        # Use careful movement near the ball
+        safe_target = self.careful_move_near_ball(dribble_target, ball_pos, 0.4)
+        orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
+        
+        if self.enable_draw:
+            self.world.draw.line(my_pos, safe_target, 2, self.world.draw.Color.purple, "dribble_path")
+            self.world.draw.annotation(safe_target, "DRIBBLE TARGET", self.world.draw.Color.purple, "dribble_target")
+            self.world.draw.circle(safe_target, 0.3, 2, self.world.draw.Color.purple, "dribble_target_circle")
+        
+        return self.move(safe_target, orientation=orientation, avoid_obstacles=False)
+
+    def calculate_dribble_target(self, my_pos, ball_pos, goal_pos, advance_distance=2.0):
+        """
+        Calculate a dribble target that advances toward goal while maintaining ball control
+        """
+        # Vector from ball to goal
+        ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
+        ball_to_goal_length = np.linalg.norm(ball_to_goal)
+        
+        if ball_to_goal_length > 0:
+            ball_to_goal_dir = ball_to_goal / ball_to_goal_length
+        else:
+            ball_to_goal_dir = np.array([1.0, 0.0])  # Default direction
+        
+        # Target is a point ahead of the ball toward the goal
+        dribble_target = np.array(ball_pos) + ball_to_goal_dir * advance_distance
+        
+        # If we're the ball carrier, our target should be slightly ahead of the ball
+        # If we're approaching the ball, target a point near the ball but not too close
+        distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
+        if distance_to_ball > 1.0:
+            # Not yet at ball, aim for a point near the ball
+            to_ball = np.array(ball_pos) - np.array(my_pos)
+            if np.linalg.norm(to_ball) > 0:
+                to_ball_dir = to_ball / np.linalg.norm(to_ball)
+                dribble_target = np.array(ball_pos) - to_ball_dir * 0.3  # Stop short of the ball
+        
+        return dribble_target
 
     def execute_wait_behavior(self, strategyData):
         """Single call to execute waiting behavior for pass reception"""
@@ -360,6 +432,17 @@ class Agent(Base_Agent):
 
     def initiate_pass_to_player(self, target_id, target_pos, strategyData):
         """Initiate a pass to a specific player"""
+        # Verify the target is still valid (at least 4 units away)
+        ball_pos = self.world.ball_abs_pos[:2]
+        distance_to_target = np.linalg.norm(np.array(target_pos) - np.array(ball_pos))
+        
+        if distance_to_target < 4.0:
+            if self.enable_draw:
+                self.world.draw.annotation(strategyData.mypos, "TARGET TOO CLOSE - DRIBBLING", 
+                                        self.world.draw.Color.orange, "pass_cancelled")
+            self.execute_dribble_behavior(strategyData)
+            return True
+        
         self.broadcast_pass_intent(target_id, target_pos)
         
         # Visual feedback
@@ -367,7 +450,7 @@ class Agent(Base_Agent):
             drawer = self.world.draw
             ball_pos = self.world.ball_abs_pos[:2]
             drawer.line(ball_pos, target_pos, 3, drawer.Color.green, "pass_target")
-            drawer.annotation(target_pos, f"PASS TO {target_id}", drawer.Color.green, "pass_label")
+            drawer.annotation(target_pos, f"PASS TO {target_id} ({distance_to_target:.1f}m)", drawer.Color.green, "pass_label")
             drawer.circle(target_pos, 0.5, 2, drawer.Color.green, "pass_target_circle")
         
         return self.kickTarget(strategyData, strategyData.mypos, target_pos, enable_pass_command=True)
@@ -479,13 +562,45 @@ class Agent(Base_Agent):
                 pass
 
     def handle_pass_message(self, sender_id, target_id, target_position):
-        """Handle pass message processing"""
-        if target_id == self.world.robot.unum:
-            self.waiting_for_pass = True
-            self.pass_sender_id = sender_id
-            self.pass_start_time = self.world.time_local_ms / 1000.0
+        """Handle pass message processing with validation"""
+        
+        # Don't process messages from ourselves
+        if sender_id == self.world.robot.unum:
+            return
+            
+        # Validate the message
+        if (target_id == self.world.robot.unum and 
+            sender_id != self.world.robot.unum and
+            sender_id > 0 and sender_id <= 11):  # Valid player numbers
+            
+            # Additional validation: check if sender is actually near the ball
+            ball_pos = self.world.ball_abs_pos[:2]
+            teammate_positions_dict = self.get_teammate_positions_dict(Strategy(self.world))
+            
+            if sender_id in teammate_positions_dict:
+                sender_pos = teammate_positions_dict[sender_id]
+                sender_ball_dist = np.linalg.norm(np.array(sender_pos) - np.array(ball_pos))
+                
+                # Only accept pass if sender is reasonably close to the ball
+                if sender_ball_dist < 3.0:  # 3 meters from ball
+                    self.waiting_for_pass = True
+                    self.pass_sender_id = sender_id
+                    self.pass_start_time = self.world.time_local_ms / 1000.0
+                    
+                    if self.enable_draw:
+                        self.world.draw.annotation(self.world.robot.loc_head_position[:2], 
+                                                f"PASS FROM {sender_id}", 
+                                                self.world.draw.Color.cyan, "pass_reception")
+                else:
+                    # Sender too far from ball, ignore pass
+                    self.waiting_for_pass = False
+            else:
+                # Don't know sender position, be conservative
+                self.waiting_for_pass = False
         else:
             self.waiting_for_pass = False
+
+
 
     def hear_message(self, msg: bytearray, direction, timestamp: float) -> None:
         """Override hear_message to handle custom communication"""
@@ -574,7 +689,8 @@ class Agent(Base_Agent):
 
     def find_pass_target(self, ball_carrier_pos, teammate_positions, enemy_positions,
                     initial_angle_margin=30, min_angle_margin=0, step=-5,
-                    max_enemy_pass_distance=3.0):
+                    max_enemy_pass_distance=3.0, min_pass_distance=4.0):  # Add min_pass_distance parameter
+        
         if self.enable_draw:
             drawer = self.world.draw
             drawer.clear("pass_debug")
@@ -597,80 +713,22 @@ class Agent(Base_Agent):
         for pid, pos in teammate_positions.items():
             if pid != ball_carrier_id and pos is not None:
                 pos_rounded = [round(pos[0], 1), round(pos[1], 1)]
-                available_teammates[pid] = pos_rounded
+                # Check minimum pass distance
+                distance_to_teammate = np.linalg.norm(np.array(pos_rounded) - np.array(ball_carrier_pos_rounded))
+                if distance_to_teammate >= min_pass_distance:
+                    available_teammates[pid] = pos_rounded
+                elif self.enable_draw:
+                    # Visualize teammates that are too close
+                    drawer.circle(pos_rounded, 0.4, 2, drawer.Color.orange, "too_close_teammates")
+                    drawer.annotation(pos_rounded, f"Player {pid} Too Close ({distance_to_teammate:.1f}m)", 
+                                    drawer.Color.orange, "too_close_label")
         
         if not available_teammates:
+            if self.enable_draw:
+                drawer.annotation(ball_carrier_pos_rounded, "NO VALID PASS TARGETS - DRIBBLE", 
+                                drawer.Color.red, "no_pass_targets")
             return None, None
-
-        teammate_angles, enemy_angles_dict = self.get_angle_to_players(ball_carrier_pos_rounded, available_teammates, enemy_positions)
-        
-        enemy_data = []
-        for enemy_pos in enemy_positions:
-            if enemy_pos is None:
-                continue
-            enemy_pos_rounded = [round(enemy_pos[0], 1), round(enemy_pos[1], 1)]
-            dx = enemy_pos_rounded[0] - ball_carrier_pos_rounded[0]
-            dy = enemy_pos_rounded[1] - ball_carrier_pos_rounded[1]
-            distance = math.hypot(dx, dy)
-            angle = math.atan2(dy, dx)
-            angle_diff = abs(math.degrees(angle))  
-            if angle_diff <= 90 and distance <= 10:  
-                enemy_data.append({
-                    'pos': enemy_pos_rounded,
-                    'angle': angle,
-                    'distance': distance
-                })
-
-        if self.enable_draw:
-            for enemy in enemy_data:
-                drawer.circle(enemy['pos'], 0.3, 2, drawer.Color.red, "pass_debug")
-                drawer.annotation(enemy['pos'], f"Threat", drawer.Color.red, "pass_debug")
-
-        teammate_distances = {
-            pid: self.get_distance(ball_carrier_pos_rounded, pos)
-            for pid, pos in available_teammates.items()
-        }
-        
-        angle_margin = initial_angle_margin
-        while angle_margin >= min_angle_margin:
-            valid_targets = []
-            for pid, teammate_angle in teammate_angles.items():
-                teammate_pos = available_teammates[pid]
-                is_blocked = False
-                blocking_enemy = None
-                for enemy in enemy_data:
-                    enemy_angle = enemy['angle']
-                    enemy_pos = enemy['pos']
-                    angle_diff = abs((math.degrees(teammate_angle - enemy_angle) + 180) % 360 - 180)
-                    if angle_diff <= angle_margin:
-                        distance_to_pass_line = self.distance_to_line(ball_carrier_pos_rounded, teammate_pos, enemy_pos)
-                        if distance_to_pass_line <= max_enemy_pass_distance:
-                            is_blocked = True
-                            blocking_enemy = enemy_pos
-                            break
-                if is_blocked and self.enable_draw:
-                    drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.red, "blocked_players")
-                    drawer.annotation(teammate_pos, f"Player {pid} Blocked", drawer.Color.red, "blocked_players")
-                    if blocking_enemy:
-                        closest_point = self.get_closest_point_on_line(ball_carrier_pos_rounded, teammate_pos, blocking_enemy)
-                        drawer.line(blocking_enemy, closest_point, 1, drawer.Color.orange, "blocked_players")
-                else:
-                    valid_targets.append(pid)
-                    if self.enable_draw:
-                        drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.green_light, "open_players")
-                        drawer.annotation(teammate_pos, f"Player {pid} Open", drawer.Color.green_light, "open_players")
-            
-            if valid_targets:
-                closest_pid = min(valid_targets, key=lambda pid: teammate_distances[pid])
-                closest_pos = available_teammates[closest_pid]
-                if self.enable_draw:
-                    drawer.circle(closest_pos, 0.6, 3, drawer.Color.green, "pass_debug")
-                    drawer.annotation(closest_pos, f"PASS TO Player {closest_pid}", drawer.Color.green, "pass_debug")
-                return closest_pid, closest_pos
-            
-            angle_margin += step 
-        
-        return None, None
+    
 
     def distance_to_line(self, line_start, line_end, point):
         x0, y0 = point
@@ -727,8 +785,7 @@ class Agent(Base_Agent):
     def select_skill(self, strategyData):
         # Handle waiting for pass - HIGHEST PRIORITY
 
-        strategyData.opponent_positions = [x if x is not None else [-16,0] for x in strategyData.opponent_positions]
-        strategyData.teammate_positions = [x if x is not None else [-16,0] for x in strategyData.teammate_positions]
+
 
         if self.execute_wait_behavior(strategyData):
             return

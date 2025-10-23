@@ -29,8 +29,12 @@ class Agent(Base_Agent):
         self.fat_proxy_cmd = "" if is_fat_proxy else None
         self.fat_proxy_walk = np.zeros(3) # filtered walk parameters for fat proxy
 
-        self.init_pos = ([-14,0],[-9,-5],[-9,0],[-9,5],[-5,-5],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.5],[-1,6])[unum-1] # initial formation
+        self.init_pos = ([-14,0],[-9,-5],[-9,0],[-9,6],[-5,-5],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.5],[-1,6])[unum-1] # initial formation
 
+        self.current_waypoint = None
+        self.final_target = None
+        self.using_waypoint = False
+        self.previous_position = None
 
     def beam(self, avoid_center_circle=False):
         r = self.world.robot
@@ -89,8 +93,167 @@ class Agent(Base_Agent):
         self.behavior.execute("Walk", target_2d, True, orientation, is_orientation_absolute, distance_to_final_target) # Args: target, is_target_abs, ori, is_ori_abs, distance
 
 
+    def avoid_ball_while_moving(self, target_2d, strategyData, safe_distance=1.2):
+        """
+        Calculate a path to target that avoids the ball, using waypoints if needed
+        
+        Parameters:
+        - target_2d: original target position
+        - strategyData: strategy data object
+        - safe_distance: minimum distance to maintain from ball
+        
+        Returns:
+        - waypoint: intermediate target that avoids the ball, or original target if no avoidance needed
+        """
+        ball_pos = self.world.ball_abs_pos[:2]
+        my_pos = strategyData.mypos
+        
+        # Clear previous drawings
+        self.world.draw.clear("ball_avoidance")
+        self.world.draw.clear("safe_path")
+        
+        # Draw ball safe zone
+        self.world.draw.circle(ball_pos, safe_distance, 1, self.world.draw.Color.orange, "ball_avoidance")
+        self.world.draw.annotation(ball_pos, "BALL SAFE ZONE", self.world.draw.Color.orange, "ball_avoidance")
+        
+        # Check if direct path is safe
+        if self.is_path_safe(my_pos, target_2d, ball_pos, safe_distance):
+            # Direct path is safe, use original target
+            self.world.draw.line(my_pos, target_2d, 2, self.world.draw.Color.green, "safe_path")
+            self.world.draw.annotation(target_2d, "SAFE PATH", self.world.draw.Color.green, "safe_path")
+            return target_2d
+        
+        # Path is not safe, calculate waypoint around the ball
+        waypoint = self.calculate_avoidance_waypoint(my_pos, target_2d, ball_pos, safe_distance)
+        
+        # Draw the avoidance path
+        self.world.draw.line(my_pos, waypoint, 2, self.world.draw.Color.yellow, "safe_path")
+        self.world.draw.line(waypoint, target_2d, 2, self.world.draw.Color.yellow, "safe_path")
+        self.world.draw.circle(waypoint, 0.3, 2, self.world.draw.Color.yellow, "ball_avoidance")
+        self.world.draw.annotation(waypoint, "AVOIDANCE WAYPOINT", self.world.draw.Color.yellow, "ball_avoidance")
+        
+        return waypoint
 
+    def is_path_safe(self, start_pos, end_pos, ball_pos, safe_distance):
+        """
+        Check if the straight path from start to end maintains safe distance from ball
+        """
+        path_vector = np.array(end_pos) - np.array(start_pos)
+        path_length = np.linalg.norm(path_vector)
+        
+        if path_length == 0:
+            return True
+        
+        path_direction = path_vector / path_length
+        
+        # Find closest point on path to ball
+        to_ball = np.array(ball_pos) - np.array(start_pos)
+        t = np.dot(to_ball, path_direction) / path_length
+        t = max(0, min(1, t))  # Clamp to path segment
+        
+        closest_point = np.array(start_pos) + t * path_vector
+        distance_to_ball = np.linalg.norm(closest_point - np.array(ball_pos))
+        
+        return distance_to_ball >= safe_distance
 
+    def calculate_avoidance_waypoint(self, start_pos, end_pos, ball_pos, safe_distance):
+        """
+        Calculate a waypoint that goes around the ball while progressing toward target
+        """
+        start_pos = np.array(start_pos)
+        end_pos = np.array(end_pos)
+        ball_pos = np.array(ball_pos)
+        
+        current_distance_to_ball = np.linalg.norm(start_pos - ball_pos)
+        
+        # If we're inside the safe zone, move directly away from the ball
+        if current_distance_to_ball < safe_distance:
+            away_from_ball = start_pos - ball_pos
+            if np.linalg.norm(away_from_ball) < 0.1:
+                away_from_ball = np.array([1.0, 0.0])  # Default direction if at ball center
+            else:
+                away_from_ball = away_from_ball / np.linalg.norm(away_from_ball)
+            
+            # Move to a point well outside the safe zone
+            escape_point = ball_pos + away_from_ball * (safe_distance + 2.0)
+            return escape_point
+        
+        # Normal avoidance - find a point that goes around the ball
+        # Vector from ball to target
+        ball_to_target = end_pos - ball_pos
+        if np.linalg.norm(ball_to_target) > 0:
+            ball_to_target = ball_to_target / np.linalg.norm(ball_to_target)
+        
+        # Create a perpendicular direction (90 degrees)
+        perp = np.array([-ball_to_target[1], ball_to_target[0]])
+        
+        # Choose the side that's closer to our current position
+        waypoint1 = ball_pos + (ball_to_target * safe_distance) + (perp * (safe_distance + 1.0))
+        waypoint2 = ball_pos + (ball_to_target * safe_distance) - (perp * (safe_distance + 1.0))
+        
+        # Pick the waypoint that's closer to our current position
+        dist1 = np.linalg.norm(waypoint1 - start_pos)
+        dist2 = np.linalg.norm(waypoint2 - start_pos)
+        
+        return waypoint1 if dist1 < dist2 else waypoint2
+        
+    def careful_move_near_ball(self, target_2d, ball_pos, min_safe_distance=0.3):
+        """
+        Move carefully when near the ball to avoid premature kicking
+        Returns a safe target position
+        """
+        current_pos = self.world.robot.loc_head_position[:2]
+        distance_to_ball = np.linalg.norm(np.array(current_pos) - np.array(ball_pos))
+        distance_to_target = np.linalg.norm(np.array(target_2d) - np.array(ball_pos))
+        
+        # If target is very close to ball, adjust it to maintain safe distance
+        if distance_to_target < min_safe_distance:
+            # Calculate direction from ball to target
+            ball_to_target = np.array(target_2d) - np.array(ball_pos)
+            if np.linalg.norm(ball_to_target) > 0:
+                ball_to_target_dir = ball_to_target / np.linalg.norm(ball_to_target)
+                # Adjust target to be at safe distance from ball
+                safe_target = np.array(ball_pos) + ball_to_target_dir * min_safe_distance
+                return safe_target
+        
+        return target_2d
+
+    def is_player_stuck(self, current_pos, previous_pos, threshold=0.1):
+        """
+        Check if player is stuck by comparing current and previous positions
+        """
+        if not hasattr(self, 'previous_position'):
+            self.previous_position = current_pos
+            return False
+        
+        distance_moved = np.linalg.norm(np.array(current_pos) - np.array(self.previous_position))
+        self.previous_position = current_pos
+        
+        return distance_moved < threshold
+
+    def is_ball_in_path(self, start_pos, end_pos, ball_pos, proximity_threshold=2.0):
+        """
+        Check if the ball is close enough to the player's path to warrant avoidance
+        """
+        path_vector = np.array(end_pos) - np.array(start_pos)
+        path_length = np.linalg.norm(path_vector)
+        
+        if path_length == 0:
+            return False
+        
+        path_direction = path_vector / path_length
+        
+        # Find closest point on path to ball
+        to_ball = np.array(ball_pos) - np.array(start_pos)
+        t = np.dot(to_ball, path_direction) / path_length
+        t = max(0, min(1, t))  # Clamp to path segment
+        
+        closest_point = np.array(start_pos) + t * path_vector
+        distance_to_path = np.linalg.norm(closest_point - np.array(ball_pos))
+        
+        # Only consider ball "in path" if it's close to our actual travel path
+        # and not just somewhere in the general area
+        return distance_to_path < proximity_threshold and t > 0.1 and t < 0.9
 
     def kick(self, kick_direction=None, kick_distance=None, abort=False, enable_pass_command=False):
         '''
@@ -473,23 +636,159 @@ class Agent(Base_Agent):
 
         drawer.line(strategyData.mypos, strategyData.my_desired_position, 2, drawer.Color.blue, "target line")
 
-        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1):
-            return self.move(strategyData.my_desired_position, orientation=strategyData.my_desired_orientation)
 
-        # Game is playing
-        if strategyData.play_mode == self.world.M_PLAY_ON:
+        #Change that this only happens when doing role assignment
+        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1): 
+            final_target = strategyData.my_desired_position
+            orientation = strategyData.my_desired_orientation
+            current_pos = strategyData.mypos
             ball_pos = self.world.ball_abs_pos[:2]
-            my_number = strategyData.player_unum
-            teammate_positions = strategyData.teammate_positions
-            teammate_positions = [x if x is not None else [-16, 0] for x in teammate_positions]
-            opponent_positions = strategyData.opponent_positions
-            opponent_positions = [x if x is not None else [25, 0] for x in opponent_positions]
-
-            # Convert teammate_positions list to dict for your existing functions
-            teammate_positions_dict = {i+1: pos for i, pos in enumerate(teammate_positions) if pos is not None}
             
+            # Draw ball safe zone
+            self.world.draw.circle(ball_pos, 1.2, 1, self.world.draw.Color.orange, "ball_safe_zone")
+            
+            # Get the ball carrier (closest player to ball)
             closest_players_to_ball = self.players_by_distance(point_preferences, ball_pos)
             ball_carrier = closest_players_to_ball[0]
+            
+            # Calculate distance from final target to ball
+            target_to_ball_distance = np.linalg.norm(np.array(final_target) - np.array(ball_pos))
+            
+            # Check if this player is the ball carrier AND their target is meant to be near the ball
+            is_ball_carrier = strategyData.player_unum == ball_carrier
+            is_near_ball_target = target_to_ball_distance < 1.0  # Target is within 1m of ball
+            
+            if is_ball_carrier and is_near_ball_target:
+                # BALL CARRIER with target near ball - use careful approach to avoid premature kicking
+                self.world.draw.annotation(current_pos, "BALL CARRIER: CAREFUL APPROACH", self.world.draw.Color.blue, "status")
+                
+                # Calculate approach point - stop a bit before the final target to avoid kicking
+                approach_distance = 0.3  # Stop 0.3m before the target to be safe
+                to_target_vector = np.array(final_target) - np.array(current_pos)
+                to_target_distance = np.linalg.norm(to_target_vector)
+                
+                if to_target_distance > 0:
+                    to_target_dir = to_target_vector / to_target_distance
+                    # If we're getting close to the ball, slow down and be careful
+                    if to_target_distance > approach_distance:
+                        # Move to a point just before the final target
+                        careful_target = np.array(final_target) - to_target_dir * approach_distance
+                        target_to_use = careful_target
+                        self.world.draw.annotation(careful_target, "CAREFUL TARGET", self.world.draw.Color.blue, "careful_target")
+                        self.world.draw.circle(careful_target, 0.2, 2, self.world.draw.Color.blue, "careful_target")
+                    else:
+                        # We're very close, just stop to avoid kicking
+                        target_to_use = current_pos  # Stay where we are
+                        self.world.draw.annotation(current_pos, "TOO CLOSE - STOPPING", self.world.draw.Color.red, "status")
+                else:
+                    target_to_use = final_target
+                    
+                self.using_waypoint = False
+                self.current_waypoint = None
+                self.world.draw.line(current_pos, target_to_use, 2, self.world.draw.Color.blue, "careful_path")
+                
+            elif not is_ball_carrier:
+                # NON-BALL-CARRIER - only avoid when actually near the ball
+                current_distance_to_ball = np.linalg.norm(np.array(current_pos) - np.array(ball_pos))
+                
+                # Initialize target_to_use to final_target by default
+                target_to_use = final_target
+                
+                # Calculate if the ball is between us and our target (only avoid if ball is in our path)
+                ball_in_path = self.is_ball_in_path(current_pos, final_target, ball_pos, 2.0)
+                
+                # Only consider avoidance if we're relatively close to the ball OR ball is directly in our path
+                should_consider_avoidance = current_distance_to_ball < 3.0 or ball_in_path
+                
+                needs_waypoint = False
+                waypoint_reason = ""
+                
+                if should_consider_avoidance:
+                    if current_distance_to_ball < 1.2:
+                        needs_waypoint = True
+                        waypoint_reason = "TOO CLOSE TO BALL"
+                    elif ball_in_path and not self.is_path_safe(current_pos, final_target, ball_pos, 1.5):
+                        needs_waypoint = True
+                        waypoint_reason = "BALL IN PATH"
+                    elif self.using_waypoint and self.current_waypoint is not None:
+                        # We have an existing waypoint, check if we're close to it
+                        distance_to_waypoint = np.linalg.norm(np.array(current_pos) - np.array(self.current_waypoint))
+                        if distance_to_waypoint > 0.5:  # Not yet reached waypoint
+                            needs_waypoint = False  # Keep using current waypoint
+                            target_to_use = self.current_waypoint
+                            self.world.draw.annotation(current_pos, f"MOVING TO WAYPOINT ({distance_to_waypoint:.1f}m)", self.world.draw.Color.yellow, "status")
+                        else:
+                            # Reached waypoint, check if we can go to final target
+                            if self.is_path_safe(current_pos, final_target, ball_pos, 1.5):
+                                self.using_waypoint = False
+                                self.current_waypoint = None
+                                target_to_use = final_target
+                                self.world.draw.annotation(current_pos, "REACHED WAYPOINT", self.world.draw.Color.green, "status")
+                            else:
+                                # Still unsafe, calculate new waypoint
+                                needs_waypoint = True
+                                waypoint_reason = "PATH STILL UNSAFE"
+                
+                # Calculate new waypoint if needed
+                if needs_waypoint:
+                    self.current_waypoint = self.calculate_avoidance_waypoint(
+                        current_pos, final_target, ball_pos, 1.2)
+                    self.using_waypoint = True
+                    target_to_use = self.current_waypoint
+                    self.world.draw.annotation(current_pos, f"AVOIDING: {waypoint_reason}", self.world.draw.Color.orange, "status")
+                
+                # If no waypoint needed and we're not using one, go directly to target
+                if not needs_waypoint and not self.using_waypoint:
+                    target_to_use = final_target
+                    if should_consider_avoidance:
+                        self.world.draw.annotation(current_pos, "SAFE PATH", self.world.draw.Color.green, "status")
+                    else:
+                        self.world.draw.annotation(current_pos, "FAR FROM BALL", self.world.draw.Color.red, "status")
+                
+                # Visualize the current path
+                if self.using_waypoint and self.current_waypoint is not None:
+                    self.world.draw.line(current_pos, self.current_waypoint, 2, self.world.draw.Color.yellow, "waypoint_path")
+                    self.world.draw.circle(self.current_waypoint, 0.4, 2, self.world.draw.Color.yellow, "waypoint")
+                    self.world.draw.line(self.current_waypoint, final_target, 1, self.world.draw.Color.yellow, "waypoint_to_target")
+                else:
+                    self.world.draw.line(current_pos, target_to_use, 2, self.world.draw.Color.green, "direct_path")
+            else:
+                # Ball carrier but target is not near ball - go directly
+                target_to_use = final_target
+                self.using_waypoint = False
+                self.current_waypoint = None
+                self.world.draw.annotation(current_pos, "BALL CARRIER: DIRECT TO TARGET", self.world.draw.Color.blue, "status")
+                self.world.draw.line(current_pos, target_to_use, 2, self.world.draw.Color.blue, "direct_path")
+            
+            # Always draw the final target
+            self.world.draw.circle(final_target, 0.3, 2, self.world.draw.Color.blue, "final_target")
+            self.world.draw.annotation(final_target, "FINAL TARGET", self.world.draw.Color.blue, "final_target")
+            
+            # Move to the calculated target with careful movement for ball carrier near ball
+            if is_ball_carrier and is_near_ball_target:
+                # Use careful movement when near ball
+                safe_target = self.careful_move_near_ball(target_to_use, ball_pos, 0.3)
+                return self.move(safe_target, orientation=orientation, avoid_obstacles=False)  # Turn off obstacles for more precise control
+            else:
+                return self.move(target_to_use, orientation=orientation)
+
+
+
+        ball_pos = self.world.ball_abs_pos[:2]
+        my_number = strategyData.player_unum
+        teammate_positions = strategyData.teammate_positions
+        teammate_positions = [x if x is not None else [-16, 0] for x in teammate_positions]
+        opponent_positions = strategyData.opponent_positions
+        opponent_positions = [x if x is not None else [25, 0] for x in opponent_positions]
+
+        teammate_positions_dict = {i+1: pos for i, pos in enumerate(teammate_positions) if pos is not None}
+            
+        closest_players_to_ball = self.players_by_distance(point_preferences, ball_pos)
+        ball_carrier = closest_players_to_ball[0]
+
+        #Play on
+        if strategyData.play_mode == self.world.M_PLAY_ON:
+
 
             if my_number == ball_carrier:
                 goal_pos = [15.5, 0]  
@@ -544,11 +843,160 @@ class Agent(Base_Agent):
                     point_preferences[ball_carrier]
                 )
                 return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
+            
 
+        #KICK IN LOGIC
+        elif strategyData.play_mode == self.world.M_OUR_KICK_IN: #Doesn't have any enemy information processing
+            ball_pos = self.world.ball_abs_pos[:2]
+            my_number = strategyData.player_unum
+            
+            is_left_side = ball_pos[1] > 0
+            
+            player_distances = []
+            for unum in range(1, 6):
+                if unum == my_number:
+                    player_pos = strategyData.mypos
+                else:
+                    player_pos = strategyData.teammate_positions[unum-1] if strategyData.teammate_positions[unum-1] is not None else [-16, 0]
+                
+                distance = np.linalg.norm(np.array(player_pos) - np.array(ball_pos))
+                player_distances.append((distance, unum))
+            
+            player_distances.sort()
+            
+            kicker_unum = None
+            for dist, unum in player_distances:
+                if unum != 1:
+                    kicker_unum = unum
+                    break
+            
+            if kicker_unum is None and len(player_distances) > 1:
+                kicker_unum = player_distances[1][1]
+            
+            if my_number == 1:
+                goalie_pos = [-14, 0]
+                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget([0, 0])
+                drawer.annotation(strategyData.mypos, "GOALKEEPER", drawer.Color.blue, "kick_in_role")
+                return self.move(goalie_pos, orientation)
+                
+            elif my_number == kicker_unum:
+                drawer.annotation(strategyData.mypos, "KICKER", drawer.Color.green, "kick_in_role")
+                
+                best_target = None
+                best_target_score = 0
+                
+                for unum in range(1, 6):
+                    if unum != my_number and unum != 1:
+                        teammate_pos = (strategyData.mypos if unum == my_number else 
+                                    strategyData.teammate_positions[unum-1])
+                        
+                        if teammate_pos is not None:
+                            safety_score = self.get_safety_score(teammate_pos, opponent_positions)
+                            position_score = 0.5 + (teammate_pos[0] + 15) / 30
+                            total_score = safety_score * 0.6 + position_score * 0.4
+                            
+                            if total_score > best_target_score:
+                                best_target_score = total_score
+                                best_target = teammate_pos
+                
+                if best_target is not None and best_target_score > 0.4:
+                    drawer.line(ball_pos, best_target, 2, drawer.Color.green, "kick_in_pass")
+                    drawer.annotation(best_target, "PASS TARGET", drawer.Color.green, "kick_in_target")
+                    return self.kickTarget(strategyData, strategyData.mypos, best_target, enable_pass_command=True)
+                else:
+                    if is_left_side:
+                        upfield_target = [5, -5]
+                    else:
+                        upfield_target = [5, 5]
+                    
+                    drawer.line(ball_pos, upfield_target, 2, drawer.Color.yellow, "kick_in_clear")
+                    drawer.annotation(upfield_target, "CLEAR", drawer.Color.yellow, "kick_in_clear")
+                    return self.kickTarget(strategyData, strategyData.mypos, upfield_target)
+            
+            else:
+                remaining_players = [unum for dist, unum in player_distances 
+                                if unum != 1 and unum != kicker_unum]
+                
+                if my_number in remaining_players[:2]:
+                    drawer.annotation(strategyData.mypos, "ATTACKER", drawer.Color.red, "kick_in_role")
+                    
+                    if is_left_side:
+                        if my_number == remaining_players[0]:
+                            attack_pos = [-5, 6]
+                        else:
+                            attack_pos = [-2, 8]
+                    else:
+                        if my_number == remaining_players[0]:
+                            attack_pos = [-5, -6]
+                        else:
+                            attack_pos = [-2, -8]
+                    
+                    safe_attack_pos = self.find_safe_position(attack_pos, opponent_positions, 3.0)
+                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
+                    
+                    drawer.circle(safe_attack_pos, 0.4, 2, drawer.Color.white, "attack_position")
+                    return self.move(safe_attack_pos, orientation)
+                    
+                else:
+                    drawer.annotation(strategyData.mypos, "DEFENDER", drawer.Color.orange, "kick_in_role")
+                    
+                    if is_left_side:
+                        defend_pos = [-8, 2]
+                    else:
+                        defend_pos = [-8, -2]
+                    
+                    ball_goal_vector = np.array([-15, 0]) - np.array(ball_pos)
+                    defend_pos = np.array(ball_pos) + ball_goal_vector * 0.3
+                    
+                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
+                    
+                    drawer.circle(defend_pos, 0.4, 2, drawer.Color.orange, "defend_position")
+                    return self.move(defend_pos, orientation)
+                
+        
         orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
         return self.move(strategyData.mypos, orientation)
 
     
+    def get_safety_score(self, position, opponent_positions):
+        """Calculate how safe a position is from opponents"""
+        if not opponent_positions:
+            return 1.0
+            
+        min_dist = min([np.linalg.norm(np.array(position) - np.array(opp_pos)) 
+                    for opp_pos in opponent_positions if opp_pos is not None])
+        return min(1.0, min_dist / 4.0)  # Normalize with 4m as safe distance
+
+    def find_safe_position(self, desired_pos, opponent_positions, min_safe_distance=3.0):
+        """Find a safe position near the desired position"""
+        safe_pos = desired_pos
+            
+        # Check if desired position is safe
+        if self.get_safety_score(desired_pos, opponent_positions) < 0.7:
+            # Find safer position nearby
+            best_pos = desired_pos
+            best_score = 0
+                
+            for angle in range(0, 360, 45):  # Check 8 directions
+                rad = math.radians(angle)
+                test_pos = [
+                    desired_pos[0] + math.cos(rad) * 2.0,
+                    desired_pos[1] + math.sin(rad) * 2.0
+                ]
+                
+                # Keep within reasonable bounds
+                test_pos[0] = max(-15, min(15, test_pos[0]))
+                test_pos[1] = max(-10, min(10, test_pos[1]))
+                    
+                score = self.get_safety_score(test_pos, opponent_positions)
+                if score > best_score:
+                    best_score = score
+                    best_pos = test_pos
+                
+            safe_pos = best_pos
+            
+        return safe_pos
+
     def getPositionOnLine(self ,pos1, pos2, percentage):
         """
         Calculate a position on the line between pos1 and pos2
@@ -606,3 +1054,4 @@ class Agent(Base_Agent):
             self.fat_proxy_cmd += (f"(proxy dash {0} {0} {target_dir:.1f})")
         else:
             self.fat_proxy_cmd += (f"(proxy dash {20} {0} {target_dir:.1f})")
+    

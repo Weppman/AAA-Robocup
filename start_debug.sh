@@ -1,5 +1,5 @@
 #!/bin/bash
-export OMP_NUM_THREADS=1
+export OMP_NUM_THREADS=5
 
 host=${1:-localhost}
 port=${2:-3100}

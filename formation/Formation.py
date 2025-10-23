@@ -71,7 +71,7 @@ def play_on(ballPosition):
     formation = [
         np.array([-14.5, 0]),    # Goalkeeper
         np.array([ballPosition[0]+1, ballPosition[1]+2]),  # Left Defender
-        np.array([ballPosition[0]+1, ballPosition[1]-2]),   # Right Defender
+        np.array([ballPosition[0]+2, ballPosition[1]-3]),   # Right Defender
         np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
         np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
     ]

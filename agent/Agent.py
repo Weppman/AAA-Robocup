@@ -5,14 +5,10 @@ import numpy as np
 
 from strategy.Assignment import role_assignment 
 from strategy.Strategy import Strategy 
-
 from formation.Formation import GenerateFormation
 
 
 class Agent(Base_Agent):
-
-    team_trying_to_pass = False
-
     def __init__(self, host:str, agent_port:int, monitor_port:int, unum:int,
                  team_name:str, enable_log, enable_draw, wait_for_server=True, is_fat_proxy=False) -> None:
         
@@ -22,22 +18,38 @@ class Agent(Base_Agent):
         # Initialize base agent
         super().__init__(host, agent_port, monitor_port, unum, robot_type, team_name, enable_log, enable_draw, True, wait_for_server, None)
 
+        self.global_counter_looper = 0
         self.enable_draw = enable_draw
         self.state = 0  # 0-Normal, 1-Getting up, 2-Kicking
         self.kick_direction = 0
         self.kick_distance = 0
         self.fat_proxy_cmd = "" if is_fat_proxy else None
         self.fat_proxy_walk = np.zeros(3)
-        self.trying_to_pass = False
-        self.last_ball_pos = None
 
         self.init_pos = ([-14,0],[-9,-5],[-9,0],[-9,5],[-5,-5],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.5],[-1,6])[unum-1]
-
+        
+        # Ball possession and communication system
+        self.is_ball_carrier = False
+        self.pass_in_progress = False
+        self.pass_target_id = None
+        self.pass_sender_id = None
+        self.waiting_for_pass = False
+        self.last_ball_carrier_id = None
+        self.pass_start_time = 0
+        self.PASS_TIMEOUT = 3.0  # seconds
+        self.BALL_CARRIER_DISTANCE = 0.5  # meters to be considered ball carrier
 
     def beam(self, avoid_center_circle=False):
         r = self.world.robot
         pos = self.init_pos[:]
         self.state = 0
+
+        # Reset ball possession state
+        self.is_ball_carrier = False
+        self.pass_in_progress = False
+        self.waiting_for_pass = False
+        self.pass_target_id = None
+        self.pass_sender_id = None
 
         if avoid_center_circle and np.linalg.norm(self.init_pos) < 2.5:
             pos[0] = -2.3 
@@ -50,7 +62,6 @@ class Agent(Base_Agent):
             else:
                 self.fat_proxy_cmd += "(proxy dash 0 0 0)"
                 self.fat_proxy_walk = np.zeros(3)
-
 
     def move(self, target_2d=(0,0), orientation=None, is_orientation_absolute=True,
              avoid_obstacles=True, priority_unums=[], is_aggressive=False, timeout=3000):
@@ -68,10 +79,8 @@ class Agent(Base_Agent):
 
         self.behavior.execute("Walk", target_2d, True, orientation, is_orientation_absolute, distance_to_final_target)
 
-
     def kick(self, kick_direction=None, kick_distance=None, abort=False, enable_pass_command=False):
         return self.behavior.execute("Dribble",None,None)
-
 
     def kickTarget(self, strategyData, mypos_2d=(0,0), target_2d=(0,0), abort=False, enable_pass_command=False):
         vector_to_target = np.array(target_2d) - np.array(mypos_2d)
@@ -91,7 +100,6 @@ class Agent(Base_Agent):
             return self.fat_proxy_kick()
 
     def think_and_send(self):
-
         behavior = self.behavior
         strategyData = Strategy(self.world)
         d = self.world.draw
@@ -110,20 +118,259 @@ class Agent(Base_Agent):
             else:
                 pass
 
-        #--------------------------------------- 3. Broadcast
-        # Simple broadcast - just say "PASSING" if we're trying to pass
-        if self.trying_to_pass:
-            Agent.team_trying_to_pass = True
-            
+        # Update ball possession and communicate
+        self.update_ball_possession_state(strategyData)
+        
         self.radio.broadcast()
 
-        #--------------------------------------- 4. Send to server
         if self.fat_proxy_cmd is None:
             self.scom.commit_and_send(strategyData.robot_model.get_command())
         else:
-            self.scom.commit_and_send(self.fat_proxy_cmd.encode()) 
+            self.scom.commit_and_send(self.fat_proxy_cmd.encode())
             self.fat_proxy_cmd = ""
 
+    # ==================== PASSING SYSTEM ====================
+    
+    def should_wait_for_pass(self):
+        """Single call to check if agent should wait for a pass"""
+        return self.waiting_for_pass
+
+    def should_initiate_pass(self, strategyData):
+        """Single call to determine if agent should initiate a pass"""
+        if not (self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)):
+            return False
+            
+        ball_pos = self.world.ball_abs_pos[:2]
+        enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
+        closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
+        
+        return closest_enemy_distance >= 5.0
+
+    def execute_pass_behavior(self, strategyData):
+        """Single call to execute pass behavior - returns True if passing was initiated"""
+        if not self.should_initiate_pass(strategyData):
+            return False
+            
+        ball_pos = self.world.ball_abs_pos[:2]
+        teammate_positions_dict = self.get_teammate_positions_dict(strategyData)
+        
+        pass_target_id, pass_target_pos = self.find_pass_target(ball_pos, teammate_positions_dict, 
+                                                              strategyData.opponent_positions)
+        
+        if pass_target_id is not None and pass_target_id != self.world.robot.unum:
+            self.initiate_pass_to_player(pass_target_id, pass_target_pos, strategyData)
+            return True
+        return False
+
+    def execute_wait_behavior(self, strategyData):
+        """Single call to execute waiting behavior for pass reception"""
+        if not self.should_wait_for_pass():
+            return False
+            
+        drawer = self.world.draw
+        wait_pos = strategyData.mypos
+        
+        # Visual feedback for waiting state
+        if self.enable_draw:
+            drawer.circle(wait_pos, 0.4, 2, drawer.Color.cyan, "waiting_position")
+            drawer.annotation(wait_pos, "WAITING FOR PASS", drawer.Color.cyan, "waiting_label")
+        
+        # Face the direction of the incoming pass
+        teammate_positions_dict = self.get_teammate_positions_dict(strategyData)
+        if self.pass_sender_id in teammate_positions_dict:
+            sender_pos = teammate_positions_dict[self.pass_sender_id]
+            orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(sender_pos)
+        else:
+            orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(self.world.ball_abs_pos[:2])
+            
+        self.move(wait_pos, orientation)
+        return True
+
+    def initiate_pass_to_player(self, target_id, target_pos, strategyData):
+        """Initiate a pass to a specific player"""
+        self.broadcast_pass_intent(target_id, target_pos)
+        
+        # Visual feedback
+        if self.enable_draw:
+            drawer = self.world.draw
+            ball_pos = self.world.ball_abs_pos[:2]
+            drawer.line(ball_pos, target_pos, 3, drawer.Color.green, "pass_target")
+            drawer.annotation(target_pos, f"PASS TO {target_id}", drawer.Color.green, "pass_label")
+            drawer.circle(target_pos, 0.5, 2, drawer.Color.green, "pass_target_circle")
+        
+        return self.kickTarget(strategyData, strategyData.mypos, target_pos, enable_pass_command=True)
+
+    # ==================== CORE PASSING METHODS ====================
+
+    def update_ball_possession_state(self, strategyData):
+        """Update ball possession state and communicate with teammates"""
+        ball_pos = self.world.ball_abs_pos[:2]
+        my_pos = strategyData.mypos
+        ball_dist = np.linalg.norm(np.array(ball_pos) - np.array(my_pos))
+        
+        # Check if I'm close enough to the ball to be considered carrier
+        was_ball_carrier = self.is_ball_carrier
+        self.is_ball_carrier = ball_dist < self.BALL_CARRIER_DISTANCE
+        
+        # If I just became ball carrier, notify teammates
+        if self.is_ball_carrier and not was_ball_carrier:
+            self.broadcast_ball_possession(True)
+            self.pass_in_progress = False
+            self.waiting_for_pass = False
+        
+        # If I lost ball possession, update state
+        elif was_ball_carrier and not self.is_ball_carrier:
+            self.broadcast_ball_possession(False)
+        
+        # Handle pass timeout
+        current_time = self.world.time_local_ms / 1000.0
+        if self.waiting_for_pass and current_time - self.pass_start_time > self.PASS_TIMEOUT:
+            self.waiting_for_pass = False
+            self.pass_sender_id = None
+
+    def broadcast_ball_possession(self, has_ball):
+        """Broadcast ball possession status to teammates"""
+        message = f"BALL_{'HAS' if has_ball else 'LOST'}_{self.world.robot.unum}"
+        self.radio.commit_announcement(message.encode('utf-8'))
+
+    def broadcast_pass_intent(self, target_player_id, target_position):
+        """Broadcast pass intention to teammates"""
+        try:
+            # Create compact message format: "P{from}2{to}_{x}_{y}"
+            x_int = int(target_position[0] * 10)
+            y_int = int(target_position[1] * 10)
+            message = f"P{self.world.robot.unum}2{target_player_id}_{x_int}_{y_int}"
+            
+            # Verify message length
+            message_bytes = message.encode('utf-8')
+            if len(message_bytes) > 20:
+                # Fallback to compact format without coordinates
+                message = f"P{self.world.robot.unum}T{target_player_id}"
+                message_bytes = message.encode('utf-8')
+            
+            self.radio.commit_announcement(message_bytes)
+            self.pass_in_progress = True
+            self.pass_target_id = target_player_id
+            
+        except Exception as e:
+            pass
+
+    def receive_custom_message(self, message, sender_id):
+        """Handle custom messages from teammates"""
+        if message.startswith("BALL_HAS"):
+            try:
+                carrier_id = int(message.split('_')[2])
+                if carrier_id != self.world.robot.unum:
+                    self.last_ball_carrier_id = carrier_id
+                    if self.waiting_for_pass and carrier_id != self.pass_sender_id:
+                        self.waiting_for_pass = False
+            except (ValueError, IndexError):
+                pass
+                    
+        elif message.startswith("BALL_LOST"):
+            try:
+                lost_carrier_id = int(message.split('_')[2])
+                if lost_carrier_id == self.last_ball_carrier_id:
+                    self.last_ball_carrier_id = None
+            except (ValueError, IndexError):
+                pass
+                    
+        elif message.startswith("P"):  # Compact pass format
+            try:
+                if '2' in message and '_' in message:
+                    # Full format with coordinates: "P224_-7_66"
+                    sender_part = message[1:message.index('2')]
+                    target_part = message[message.index('2')+1:message.index('_')]
+                    
+                    if sender_part.isdigit() and target_part.isdigit():
+                        sender_id = int(sender_part)
+                        target_id = int(target_part)
+                        
+                        # Extract coordinates
+                        coord_part = message[message.index('_')+1:]
+                        coords = coord_part.split('_')
+                        if len(coords) >= 2 and coords[0] and coords[1]:
+                            target_x = float(coords[0]) / 10.0
+                            target_y = float(coords[1]) / 10.0
+                            self.handle_pass_message(sender_id, target_id, [target_x, target_y])
+                        else:
+                            self.handle_pass_message(sender_id, target_id, None)
+                elif 'T' in message:
+                    # Compact format without coordinates
+                    sender_part = message[1:message.index('T')]
+                    target_part = message[message.index('T')+1:]
+                    if sender_part.isdigit() and target_part.isdigit():
+                        sender_id = int(sender_part)
+                        target_id = int(target_part)
+                        self.handle_pass_message(sender_id, target_id, None)
+            except (ValueError, IndexError, AttributeError):
+                pass
+
+    def handle_pass_message(self, sender_id, target_id, target_position):
+        """Handle pass message processing"""
+        if target_id == self.world.robot.unum:
+            self.waiting_for_pass = True
+            self.pass_sender_id = sender_id
+            self.pass_start_time = self.world.time_local_ms / 1000.0
+        else:
+            self.waiting_for_pass = False
+
+    def hear_message(self, msg: bytearray, direction, timestamp: float) -> None:
+        """Override hear_message to handle custom communication"""
+        try:
+            if isinstance(msg, (bytes, bytearray)):
+                message_str = msg.decode('utf-8', errors='ignore').strip()
+            else:
+                message_str = str(msg)
+                
+            if message_str.startswith("BALL_") or message_str.startswith("PASS_") or message_str.startswith("P"):
+                sender_id = self.extract_sender_id(message_str)
+                self.receive_custom_message(message_str, sender_id)
+                return
+                
+        except Exception:
+            pass
+        
+        if direction != "self" and self.radio is not None:
+            self.radio.receive(msg)
+
+    def extract_sender_id(self, message):
+        """Extract sender ID from custom message"""
+        try:
+            if message.startswith("BALL_"):
+                parts = message.split('_')
+                if len(parts) >= 3:
+                    return int(parts[2])
+            elif message.startswith("PASS_"):
+                parts = message.split('_')
+                if len(parts) >= 2:
+                    return int(parts[1])
+            elif message.startswith("P"):
+                if '2' in message:
+                    sender_part = message[1:message.index('2')]
+                    if sender_part.isdigit():
+                        return int(sender_part)
+                elif 'T' in message:
+                    sender_part = message[1:message.index('T')]
+                    if sender_part.isdigit():
+                        return int(sender_part)
+        except (ValueError, IndexError):
+            pass
+        return 0
+
+    # ==================== UTILITY METHODS ====================
+
+    def get_closest_player_to_ball(self, strategyData):
+        """Get the closest player to the ball"""
+        point_preferences, _ = role_assignment(strategyData.teammate_positions, 
+                                             GenerateFormation(strategyData.play_mode, 
+                                                             self.world.ball_abs_pos[:2], self.world))
+        closest_players = self.players_by_distance(point_preferences, self.world.ball_abs_pos[:2])
+        return closest_players[0] if closest_players else None
+
+    def get_teammate_positions_dict(self, strategyData):
+        """Convert teammate positions to dict"""
+        return {i+1: pos for i, pos in enumerate(strategyData.teammate_positions) if pos is not None}
 
     def players_by_distance(self, point_preferences, ball_pos):
         distances = []
@@ -133,25 +380,20 @@ class Agent(Base_Agent):
         distances.sort()
         return [player_num for _, player_num in distances]
 
-
     def get_angle_to_players(self, ball_carrier, teammate_positions, enemy_positions):
         teammate_angles = {}
         enemy_angles = {}
-
         for player_id, pos in teammate_positions.items():
             dx = pos[0] - ball_carrier[0]
             dy = pos[1] - ball_carrier[1]
             angle = math.atan2(dy, dx)  
             teammate_angles[player_id] = angle
-
         for idx, pos in enumerate(enemy_positions):
             dx = pos[0] - ball_carrier[0]
             dy = pos[1] - ball_carrier[1]
             angle = math.atan2(dy, dx)  
             enemy_angles[idx] = angle
-
         return teammate_angles, enemy_angles
-
 
     def get_distance(self, p1, p2):
         p1_rounded = [round(p1[0], 1), round(p1[1], 1)]
@@ -161,16 +403,16 @@ class Agent(Base_Agent):
     def find_pass_target(self, ball_carrier_pos, teammate_positions, enemy_positions,
                     initial_angle_margin=30, min_angle_margin=0, step=-5,
                     max_enemy_pass_distance=3.0):
-        drawer = self.world.draw
-        drawer.clear("pass_debug")
-        drawer.clear("blocked_players")
-        drawer.clear("open_players")
-
+        if self.enable_draw:
+            drawer = self.world.draw
+            drawer.clear("pass_debug")
+            drawer.clear("blocked_players")
+            drawer.clear("open_players")
+        
         ball_carrier_pos_rounded = [round(ball_carrier_pos[0], 1), round(ball_carrier_pos[1], 1)]
-
+        
         ball_carrier_id = None
         min_dist = float('inf')
-        
         for pid, pos in teammate_positions.items():
             if pos is not None:
                 pos_rounded = [round(pos[0], 1), round(pos[1], 1)]
@@ -184,23 +426,21 @@ class Agent(Base_Agent):
             if pid != ball_carrier_id and pos is not None:
                 pos_rounded = [round(pos[0], 1), round(pos[1], 1)]
                 available_teammates[pid] = pos_rounded
-
+        
         if not available_teammates:
             return None, None
 
         teammate_angles, enemy_angles_dict = self.get_angle_to_players(ball_carrier_pos_rounded, available_teammates, enemy_positions)
-
+        
         enemy_data = []
         for enemy_pos in enemy_positions:
             if enemy_pos is None:
                 continue
-                
             enemy_pos_rounded = [round(enemy_pos[0], 1), round(enemy_pos[1], 1)]
             dx = enemy_pos_rounded[0] - ball_carrier_pos_rounded[0]
             dy = enemy_pos_rounded[1] - ball_carrier_pos_rounded[1]
             distance = math.hypot(dx, dy)
             angle = math.atan2(dy, dx)
-
             angle_diff = abs(math.degrees(angle))  
             if angle_diff <= 90 and distance <= 10:  
                 enemy_data.append({
@@ -209,9 +449,10 @@ class Agent(Base_Agent):
                     'distance': distance
                 })
 
-        for enemy in enemy_data:
-            drawer.circle(enemy['pos'], 0.3, 2, drawer.Color.red, "pass_debug")
-            drawer.annotation(enemy['pos'], f"Threat", drawer.Color.red, "pass_debug")
+        if self.enable_draw:
+            for enemy in enemy_data:
+                drawer.circle(enemy['pos'], 0.3, 2, drawer.Color.red, "pass_debug")
+                drawer.annotation(enemy['pos'], f"Threat", drawer.Color.red, "pass_debug")
 
         teammate_distances = {
             pid: self.get_distance(ball_carrier_pos_rounded, pos)
@@ -221,16 +462,13 @@ class Agent(Base_Agent):
         angle_margin = initial_angle_margin
         while angle_margin >= min_angle_margin:
             valid_targets = []
-            
             for pid, teammate_angle in teammate_angles.items():
                 teammate_pos = available_teammates[pid]
                 is_blocked = False
                 blocking_enemy = None
-
                 for enemy in enemy_data:
                     enemy_angle = enemy['angle']
                     enemy_pos = enemy['pos']
-                    
                     angle_diff = abs((math.degrees(teammate_angle - enemy_angle) + 180) % 360 - 180)
                     if angle_diff <= angle_margin:
                         distance_to_pass_line = self.distance_to_line(ball_carrier_pos_rounded, teammate_pos, enemy_pos)
@@ -238,8 +476,7 @@ class Agent(Base_Agent):
                             is_blocked = True
                             blocking_enemy = enemy_pos
                             break
-                
-                if is_blocked:
+                if is_blocked and self.enable_draw:
                     drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.red, "blocked_players")
                     drawer.annotation(teammate_pos, f"Player {pid} Blocked", drawer.Color.red, "blocked_players")
                     if blocking_enemy:
@@ -247,16 +484,16 @@ class Agent(Base_Agent):
                         drawer.line(blocking_enemy, closest_point, 1, drawer.Color.orange, "blocked_players")
                 else:
                     valid_targets.append(pid)
-                    drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.green_light, "open_players")
-                    drawer.annotation(teammate_pos, f"Player {pid} Open", drawer.Color.green_light, "open_players")
+                    if self.enable_draw:
+                        drawer.line(ball_carrier_pos_rounded, teammate_pos, 1, drawer.Color.green_light, "open_players")
+                        drawer.annotation(teammate_pos, f"Player {pid} Open", drawer.Color.green_light, "open_players")
             
             if valid_targets:
                 closest_pid = min(valid_targets, key=lambda pid: teammate_distances[pid])
                 closest_pos = available_teammates[closest_pid]
-
-                drawer.circle(closest_pos, 0.6, 3, drawer.Color.green, "pass_debug")
-                drawer.annotation(closest_pos, f"PASS TO Player {closest_pid}", drawer.Color.green, "pass_debug")
-                
+                if self.enable_draw:
+                    drawer.circle(closest_pos, 0.6, 3, drawer.Color.green, "pass_debug")
+                    drawer.annotation(closest_pos, f"PASS TO Player {closest_pid}", drawer.Color.green, "pass_debug")
                 return closest_pid, closest_pos
             
             angle_margin += step 
@@ -267,19 +504,26 @@ class Agent(Base_Agent):
         x0, y0 = point
         x1, y1 = line_start
         x2, y2 = line_end
-
         line_vec = [x2 - x1, y2 - y1]
         point_vec = [x0 - x1, y0 - y1]
-
         line_length_sq = line_vec[0]**2 + line_vec[1]**2
-        
         if line_length_sq == 0:
             return math.hypot(point_vec[0], point_vec[1])
-
         t = max(0, min(1, (point_vec[0]*line_vec[0] + point_vec[1]*line_vec[1]) / line_length_sq))
         closest_point = [x1 + t * line_vec[0], y1 + t * line_vec[1]]
-
         return math.hypot(closest_point[0] - x0, closest_point[1] - y0)
+
+    def get_closest_point_on_line(self, line_start, line_end, point):
+        x0, y0 = point
+        x1, y1 = line_start
+        x2, y2 = line_end
+        line_vec = [x2 - x1, y2 - y1]
+        point_vec = [x0 - x1, y0 - y1]
+        line_length_sq = line_vec[0]**2 + line_vec[1]**2
+        if line_length_sq == 0:
+            return [x1, y1]
+        t = max(0, min(1, (point_vec[0]*line_vec[0] + point_vec[1]*line_vec[1]) / line_length_sq))
+        return [x1 + t * line_vec[0], y1 + t * line_vec[1]]
 
     def get_enemy_distances(self, ball_carrier, enemy_positions):
         distances = []
@@ -295,138 +539,79 @@ class Agent(Base_Agent):
         dx = goal_position[0] - ball_position[0]
         dy = goal_position[1] - ball_position[1]
         length = math.hypot(dx, dy)
-
         if length == 0:
             return ball_position 
-        
         unit_dx = dx / length
         unit_dy = dy / length
-
         new_x = ball_position[0] + unit_dx * distance
         new_y = ball_position[1] + unit_dy * distance
-
         return [new_x, new_y]
 
+    def calculate_orientation(self, ballPos, EndPos):
+        angle_rad = math.atan2(ballPos[1] - EndPos[1], ballPos[0] - ballPos[1])
+        angle_deg = math.degrees(angle_rad)
+        return angle_deg
+
     def select_skill(self, strategyData):
-        drawer = self.world.draw
-        path_draw_options = self.path_manager.draw_options
+        # Handle waiting for pass - HIGHEST PRIORITY
 
-        # Check if we heard "PASSING" from a teammate
-        self.trying_to_pass = Agent.team_trying_to_pass
+        strategyData.opponent_positions = [x if x is not None else [-16,0] for x in strategyData.opponent_positions]
+        strategyData.teammate_positions = [x if x is not None else [-16,0] for x in strategyData.teammate_positions]
 
-        # Role Assignment
-        if strategyData.active_player_unum == strategyData.robot_model.unum:
-            drawer.annotation((0, 10.5), "Role Assignment Phase", drawer.Color.yellow, "status")
-        else:
-            drawer.clear("status")
+        if self.execute_wait_behavior(strategyData):
+            return
 
-        # Formation logic
+        # Handle pass initiation
+        if self.execute_pass_behavior(strategyData):
+            return
+
+        # Default role assignment and formation logic
+        if strategyData.active_player_unum == strategyData.robot_model.unum and self.enable_draw:
+            self.world.draw.annotation((0, 10.5), "Role Assignment Phase", self.world.draw.Color.yellow, "status")
+
         formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
         point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions)
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
         strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
 
-        drawer.line(strategyData.mypos, strategyData.my_desired_position, 2, drawer.Color.blue, "target line")
+        if self.enable_draw:
+            self.world.draw.line(strategyData.mypos, strategyData.my_desired_position, 2, self.world.draw.Color.blue, "target line")
 
-        #print(f"My number: {strategyData.player_unum}, trying_to_pass: {self.trying_to_pass}")
-
-        # Detect pass completion by ball movement
-        self.detect_pass_completion()
-
-        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1 and not self.trying_to_pass):
+        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1 and not self.waiting_for_pass):
             return self.move(strategyData.my_desired_position, orientation=strategyData.my_desired_orientation)
 
-        ball_pos = self.world.ball_abs_pos[:2]
-        my_number = strategyData.player_unum
-        teammate_positions = strategyData.teammate_positions
-        teammate_positions = [x if x is not None else [-16, 0] for x in teammate_positions]
-        opponent_positions = strategyData.opponent_positions
-        opponent_positions = [x if x is not None else [25, 0] for x in opponent_positions]
-
-        teammate_positions_dict = {i+1: pos for i, pos in enumerate(teammate_positions) if pos is not None}
-        closest_players_to_ball = self.players_by_distance(point_preferences, ball_pos)
-        ball_carrier = closest_players_to_ball[0]
-
-        if my_number != ball_carrier and self.trying_to_pass:
-            self.trying_to_pass = False
-
-        # Game is playing
+        # Game is playing - default behavior
         if strategyData.play_mode == self.world.M_PLAY_ON:
-            if my_number == ball_carrier:
+            ball_pos = self.world.ball_abs_pos[:2]
+            my_number = strategyData.player_unum
+            
+            # Ball carrier logic
+            if my_number == self.get_closest_player_to_ball(strategyData) or self.is_ball_carrier:
                 goal_pos = [15.5, 0]  
-                enemy_distances = self.get_enemy_distances(ball_pos, opponent_positions)
+                
+                # Check for shooting opportunity
+                enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
                 closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
-                
-                if closest_enemy_distance >= 5.0:
-                    pass_target_id, pass_target_pos = self.find_pass_target(ball_pos, teammate_positions_dict, opponent_positions)
-                    
-                    if pass_target_pos is not None:
-                        # Set pass state - this will trigger the broadcast
-                        self.trying_to_pass = True
-                        Agent.team_trying_to_pass = True 
-
-                        drawer.line(ball_pos, pass_target_pos, 3, drawer.Color.green, "pass target")
-                        drawer.annotation(pass_target_pos, f"PASS TO Player {pass_target_id}", drawer.Color.green, "pass target label")
-                        drawer.circle(pass_target_pos, 0.5, 2, drawer.Color.green, "pass target circle")
-                        
-                        kick_result = self.kickTarget(strategyData, strategyData.mypos, pass_target_pos, enable_pass_command=True)
-                        return kick_result
-                    else:
-                        # No pass target found
-                        self.trying_to_pass = False
-                        Agent.team_trying_to_pass = False
-                        target_pos = self.move_toward_goal(ball_pos, goal_pos, distance=0)
-                        orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
-                        drawer.line(strategyData.mypos, target_pos, 2, drawer.Color.yellow, "dribble under pressure")
-                        drawer.annotation(target_pos, "DRIBBLE (NO PASS)", drawer.Color.yellow, "dribble label")
-                        return self.move(target_pos, orientation)
-
-                # Reset pass state if not passing
-                self.trying_to_pass = False
-                Agent.team_trying_to_pass = False
-                
                 distance_to_goal = self.get_distance(ball_pos, goal_pos)
                 has_clear_shot = (closest_enemy_distance > 3) and (distance_to_goal < 5)
+
                 if has_clear_shot:
                     return self.kickTarget(strategyData, strategyData.mypos, goal_pos)
-                else:
-                    target_pos = self.move_toward_goal(ball_pos, goal_pos, distance=0)
-                    orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
-                    return self.move(target_pos, orientation)
 
+                # Default: move toward goal
+                target_pos = self.move_toward_goal(ball_pos, goal_pos, distance=0)
+                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
+                return self.move(target_pos, orientation)
             else:
-                # Non-ball-carrier behavior
+                # Not ball carrier - move to formation position
                 strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(
-                    point_preferences[ball_carrier]
+                    point_preferences[self.get_closest_player_to_ball(strategyData)]
                 )
+                return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
 
-                # If someone is trying to pass, stop moving and stay in position
-                if self.trying_to_pass:
-                    drawer.annotation(strategyData.mypos, "STOP - TEAMMATE PASSING", drawer.Color.cyan, "pass_status")
-                    return self.move(strategyData.mypos, strategyData.my_desired_orientation)
-                else:
-                    # Normal behavior
-                    return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
-
+        # Default movement for non-play-on situations
         orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
-        return self.move(strategyData.mypos, orientation)
-
-    def detect_pass_completion(self):
-        """Detect when a pass has been completed by monitoring ball movement"""
-        current_ball_pos = self.world.ball_abs_pos[:2]
-        
-        if self.last_ball_pos is None:
-            self.last_ball_pos = current_ball_pos
-            return
-            
-        # Calculate how much the ball has moved
-        ball_movement = np.linalg.norm(np.array(current_ball_pos) - np.array(self.last_ball_pos))
-        
-        # If ball moved significantly and we were in pass mode, reset pass state
-        if self.trying_to_pass and ball_movement > 2.0:
-            self.trying_to_pass = False
-            
-        self.last_ball_pos = current_ball_pos
+        return self.move(strategyData.my_desired_position, orientation)
 
     def getPositionOnLine(self, pos1, pos2, percentage):
         t = percentage / 100.0
@@ -434,7 +619,6 @@ class Agent(Base_Agent):
         y = pos1[1] + t * (pos2[1] - pos1[1])
         return (x, y)
 
-    #--------------------------------------- Fat proxy auxiliary methods
     def fat_proxy_kick(self):
         w = self.world
         r = self.world.robot 
@@ -465,21 +649,3 @@ class Agent(Base_Agent):
             self.fat_proxy_cmd += (f"(proxy dash {0} {0} {target_dir:.1f})")
         else:
             self.fat_proxy_cmd += (f"(proxy dash {20} {0} {target_dir:.1f})")
-
-    def detect_pass_completion(self):
-        """Detect when a pass has been completed by monitoring ball movement"""
-        current_ball_pos = self.world.ball_abs_pos[:2]
-        
-        if self.last_ball_pos is None:
-            self.last_ball_pos = current_ball_pos
-            return
-            
-        # Calculate how much the ball has moved
-        ball_movement = np.linalg.norm(np.array(current_ball_pos) - np.array(self.last_ball_pos))
-        
-        # If ball moved significantly and we were in pass mode, reset pass state
-        if self.trying_to_pass and ball_movement > 2.0:
-            self.trying_to_pass = False
-            Agent.team_trying_to_pass = False  # Reset class variable too
-            
-        self.last_ball_pos = current_ball_pos

@@ -46,14 +46,12 @@ class Agent(Base_Agent):
         self.BALL_CARRIER_DISTANCE = 0.5  # meters to be considered ball carrier
 
         # Dribbling alignment parameters
-        self.dribble_alignment_angle = 15.0  # degrees tolerance for alignment
-        self.dribble_behind_distance = 0.3  # distance behind ball for dribbling
+        self.dribble_alignment_angle = 10.0  # degrees tolerance for alignment
+        self.dribble_behind_distance = 0.2  # distance behind ball for dribbling
 
         # Shooting parameters
-        self.SHOOTING_DISTANCE = 6.0  # meters from goal to consider shooting
-        self.MAX_SHOOTING_ANGLE = 30.0  # degrees from goal center to consider shooting
-        self.last_shoot_time = 0
-        self.shot_attempts = 0
+        self.SHOOTING_DISTANCE = 5.0  # meters from goal to consider shooting
+
 
 
     def beam(self, avoid_center_circle=False):
@@ -211,7 +209,7 @@ class Agent(Base_Agent):
     def kick(self, kick_direction=None, kick_distance=None, abort=False, enable_pass_command=False):
         return self.behavior.execute("Dribble",None,None)
 
-    def kickTarget(self, strategyData, mypos_2d=(0,0), target_2d=(0,0), abort=False, enable_pass_command=False):
+    def kickTarget(self, strategyData, mypos_2d=(0,0),target_2d=(0,0), abort=False, enable_pass_command=False):
         vector_to_target = np.array(target_2d) - np.array(mypos_2d)
         kick_distance = np.linalg.norm(vector_to_target)
         direction_radians = np.arctan2(vector_to_target[1], vector_to_target[0])
@@ -224,11 +222,7 @@ class Agent(Base_Agent):
         self.kick_distance = self.kick_distance if kick_distance is None else kick_distance
 
         if self.fat_proxy_cmd is None:
-            if kick_distance < 1.0:
-                return self.behavior.execute("Dribble", self.kick_direction, abort)
-            else:
-                print("KICK TARGET DISTANCE:", kick_distance)
-                return self.behavior.execute("Basic_Kick", self.kick_direction, abort)
+            return self.behavior.execute("Basic_Kick", self.kick_direction, abort)
         else:
             return self.fat_proxy_kick()
 
@@ -265,129 +259,51 @@ class Agent(Base_Agent):
 
     # ==================== SHOOTING SYSTEM ====================
 
-    def should_shoot_at_goal(self, strategyData, ball_pos, my_pos):
-        """Enhanced shooting conditions with better positioning awareness"""
-        goal_pos = [15.5, 0]
-        
-        # Calculate distances and angles
-        distance_to_goal = np.linalg.norm(np.array(ball_pos) - np.array(goal_pos))
-        distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
-        
-        ball_to_goal_vector = np.array(goal_pos) - np.array(ball_pos)
-        ball_to_goal_angle = np.degrees(np.arctan2(ball_to_goal_vector[1], ball_to_goal_vector[0]))
-        
-        # Calculate angle from ball to goal center
-        goal_angle_from_ball = abs(ball_to_goal_angle)
-        
-        # Check if we're behind the ball for shooting
-        ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
-        ball_to_player = np.array(my_pos) - np.array(ball_pos)
-        is_behind_ball = np.dot(ball_to_goal, ball_to_player) < 0
-        
-        # Enhanced shooting conditions
-        within_shooting_distance = distance_to_goal <= self.SHOOTING_DISTANCE
-        good_shooting_angle = goal_angle_from_ball <= self.MAX_SHOOTING_ANGLE
-        is_ball_carrier = self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)
-        good_kicking_position = distance_to_ball <= 0.5 and is_behind_ball
-        
-        # Debug visualization
-        if self.enable_draw:
-            self.world.draw.clear("shooting_debug")
-            
-            # Show shooting zone
-            if within_shooting_distance:
-                self.world.draw.circle(goal_pos, self.SHOOTING_DISTANCE, 1, self.world.draw.Color.yellow, "shooting_debug")
-                self.world.draw.annotation([goal_pos[0], goal_pos[1] - self.SHOOTING_DISTANCE - 1], 
-                                        f"SHOOT RANGE: {distance_to_goal:.1f}m", 
-                                        self.world.draw.Color.yellow, "shooting_debug")
-            
-            # Show position status
-            pos_color = self.world.draw.Color.green if is_behind_ball else self.world.draw.Color.red
-            pos_text = "GOOD POSITION" if is_behind_ball else "NEED BETTER POSITION"
-            self.world.draw.annotation([my_pos[0], my_pos[1] + 0.8], pos_text, pos_color, "shooting_debug")
-            
-            # Show shooting readiness
-            if within_shooting_distance and good_shooting_angle and is_ball_carrier and good_kicking_position:
-                self.world.draw.annotation(my_pos, "READY TO SHOOT!", self.world.draw.Color.red, "shooting_debug")
-                self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shooting_debug")
-        
-        return (within_shooting_distance and 
-                good_shooting_angle and 
-                is_ball_carrier and 
-                good_kicking_position)
-
-    def execute_shooting_behavior(self, strategyData):
-        """Execute shooting behavior when conditions are favorable"""
+    def should_shoot_at_goal(self, strategyData):
         ball_pos = self.world.ball_abs_pos[:2]
         my_pos = strategyData.mypos
         goal_pos = [15.5, 0]
         
-        if self.should_shoot_at_goal(strategyData, ball_pos, my_pos):
-            current_time = self.world.time_local_ms / 1000.0
-            
-            # Prevent rapid consecutive shots
-            if current_time - self.last_shoot_time < 1.0:
-                return False
-                
-            distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
-            
-            # IMPROVED: Better shooting preparation - get to optimal position quickly
-            if distance_to_ball > 0.25:  # Need to be closer to ball for good kick
-                if self.enable_draw:
-                    self.world.draw.annotation(my_pos, f"PREPARING SHOT: {distance_to_ball:.2f}m", 
-                                            self.world.draw.Color.yellow, "shooting_prep")
-                
-                # Calculate optimal shooting position - behind the ball relative to goal
-                ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
-                ball_to_goal_length = np.linalg.norm(ball_to_goal)
-                
-                if ball_to_goal_length > 0:
-                    behind_direction = -ball_to_goal / ball_to_goal_length
-                else:
-                    behind_direction = np.array([-1.0, 0.0])
-                
-                # Position 0.2m behind ball for optimal shooting
-                shooting_position = np.array(ball_pos) + behind_direction * 0.2
-                
-                # Face the goal while approaching
-                orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
-                
-                # Use direct movement to get into position quickly
-                return self.move(shooting_position, orientation=orientation, avoid_obstacles=False)
-            
-            # Now we're in perfect position - execute the shot immediately
-            self.shot_attempts += 1
-            self.last_shoot_time = current_time
-            
-            if self.enable_draw:
-                self.world.draw.annotation(my_pos, f"SHOOTING! #{self.shot_attempts}", 
-                                        self.world.draw.Color.red, "shot_attempt")
-                self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shot_line")
-                self.world.draw.circle(my_pos, 0.1, 2, self.world.draw.Color.red, "shoot_position")
-            
-            # Shoot directly at goal with maximum power
-            return self.kickTarget(strategyData, my_pos, goal_pos, enable_pass_command=False)
+        distance_to_goal = np.linalg.norm(np.array(ball_pos) - np.array(goal_pos))
+        distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
         
-        return False
+        within_shooting_distance = distance_to_goal <= self.SHOOTING_DISTANCE
+        is_ball_carrier = self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)
+        is_close_to_ball = distance_to_ball <= 0.5
+        
+        if self.enable_draw:
+            self.world.draw.clear("shooting_debug")
+            if within_shooting_distance:
+                self.world.draw.circle(goal_pos, self.SHOOTING_DISTANCE, 1, self.world.draw.Color.yellow, "shooting_debug")
+                self.world.draw.annotation([goal_pos[0], goal_pos[1] - 2], 
+                                        f"SHOOT RANGE: {distance_to_goal:.1f}m", 
+                                        self.world.draw.Color.yellow, "shooting_debug")
+            
+            if within_shooting_distance and is_ball_carrier and is_close_to_ball:
+                self.world.draw.annotation(my_pos, "READY TO SHOOT!", self.world.draw.Color.red, "shooting_debug")
+                self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shooting_debug")
+        
+        return within_shooting_distance and is_ball_carrier and is_close_to_ball
+
+    def execute_shooting_behavior(self, strategyData):
+        ball_pos = self.world.ball_abs_pos[:2]
+        my_pos = strategyData.mypos
+        goal_pos = [15.5, 0]
+        
+        if self.should_shoot_at_goal(strategyData):
+            if self.enable_draw:
+                self.world.draw.annotation(my_pos, "SHOOTING!", self.world.draw.Color.red, "shot_attempt")
+                self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shot_line")
+            
+            return self.kickTarget(strategyData, my_pos, goal_pos, enable_pass_command=False)
+        else:
+            return self.execute_dribble_behavior(strategyData)
 
     # ==================== PASSING SYSTEM ====================
     
-    def should_wait_for_pass(self):
-        return self.waiting_for_pass
-
-    def should_initiate_pass(self, strategyData):
-        if not (self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)):
-            return False
-            
-        ball_pos = self.world.ball_abs_pos[:2]
-        enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
-        closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
-        
-        return closest_enemy_distance >= 5.0
-
     def execute_pass_behavior(self, strategyData):
         if not (self.is_ball_carrier or strategyData.player_unum == self.get_closest_player_to_ball(strategyData)):
-            return False
+            return self.execute_dribble_behavior(strategyData)
             
         ball_pos = self.world.ball_abs_pos[:2]
         enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
@@ -396,24 +312,20 @@ class Agent(Base_Agent):
         should_consider_passing = closest_enemy_distance <= 1.5
         
         if not should_consider_passing:
-            self.execute_dribble_behavior(strategyData)
-            return True
+            return self.execute_dribble_behavior(strategyData)
         
         teammate_positions_dict = self.get_teammate_positions_dict(strategyData)
-        
         pass_target_id, pass_target_pos = self.find_pass_target(ball_pos, teammate_positions_dict, 
                                                             strategyData.opponent_positions,
                                                             min_pass_distance=1.5)
         
         if pass_target_id is not None and pass_target_id != self.world.robot.unum:
-            self.initiate_pass_to_player(pass_target_id, pass_target_pos, strategyData)
-            return True
+            return self.initiate_pass_to_player(pass_target_id, pass_target_pos, strategyData)
         else:
             if self.enable_draw:
                 self.world.draw.annotation(strategyData.mypos, "NO PASS TARGETS - DRIBBLING", 
                                         self.world.draw.Color.orange, "dribble_fallback")
-            self.execute_dribble_behavior(strategyData)
-            return True
+            return self.execute_dribble_behavior(strategyData)
 
     def update_ball_possession_state(self, strategyData):
         ball_pos = self.world.ball_abs_pos[:2]
@@ -438,56 +350,37 @@ class Agent(Base_Agent):
     # ==================== DRIBBLING SYSTEM ====================
 
     def execute_dribble_behavior(self, strategyData):
-        """Execute dribbling with proper orientation toward goal"""
         ball_pos = self.world.ball_abs_pos[:2]
         my_pos = strategyData.mypos
         goal_pos = [15.5, 0]
         
-        # First check if we should shoot instead of dribbling
-        if self.execute_shooting_behavior(strategyData):
-            return True
-        
         distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
         
-        # CRITICAL FIX: Always ensure we're close enough to the ball
         if distance_to_ball > 0.4:
             if self.enable_draw:
                 self.world.draw.annotation(my_pos, f"APPROACHING BALL: {distance_to_ball:.2f}m", 
                                         self.world.draw.Color.cyan, "approach")
             
-            # Move to ideal dribbling position behind the ball
             ideal_position = self.calculate_proper_dribble_position(ball_pos, goal_pos)
-            
-            # Face the ball while approaching
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
             
             return self.move(ideal_position, orientation=orientation, avoid_obstacles=False)
         
-        # Calculate the ideal position behind the ball relative to goal
         ideal_position = self.calculate_proper_dribble_position(ball_pos, goal_pos)
-        
-        # Check if we're properly aligned for dribbling
         is_properly_aligned = self.is_properly_aligned_for_dribble(my_pos, ball_pos, goal_pos)
         
         if distance_to_ball < 0.4 and is_properly_aligned:
-            # We're close and properly aligned - push toward goal
             if self.enable_draw:
                 self.world.draw.clear("dribble")
                 self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "dribble")
                 self.world.draw.annotation(ball_pos, "ALIGNED - PUSHING TO GOAL", self.world.draw.Color.red, "dribble")
                 self.world.draw.annotation(my_pos, f"PROPERLY ALIGNED", self.world.draw.Color.green, "orientation")
             
-            # Face toward the goal when pushing
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(goal_pos)
-            
-            # Calculate push target slightly past the ball toward goal
             push_target = self.calculate_push_target(ball_pos, goal_pos)
             return self.move(push_target, orientation=orientation, avoid_obstacles=False)
         else:
-            # Need to reposition to get properly aligned behind the ball
             reposition_target = ideal_position
-            
-            # Face the ball while approaching for better alignment
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
             
             if self.enable_draw:
@@ -514,19 +407,14 @@ class Agent(Base_Agent):
         return behind_pos
 
     def is_properly_aligned_for_dribble(self, my_pos, ball_pos, goal_pos):
-        """Check if player is properly aligned behind the ball for dribbling"""
         distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
         
-        # More lenient distance check - just need to be close to ball
         if distance_to_ball > 0.5:
             return False
         
-        # Vector from ball to goal
         ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
-        # Vector from ball to player
         ball_to_player = np.array(my_pos) - np.array(ball_pos)
         
-        # Calculate angle between the two vectors
         dot_product = np.dot(ball_to_goal, ball_to_player)
         magnitudes = np.linalg.norm(ball_to_goal) * np.linalg.norm(ball_to_player)
         
@@ -537,8 +425,7 @@ class Agent(Base_Agent):
         cosine_angle = np.clip(cosine_angle, -1.0, 1.0)
         angle = np.degrees(np.arccos(cosine_angle))
         
-        # More lenient alignment - just need to be generally behind the ball
-        return angle > 120  # Instead of 165, now 120 degrees is enough
+        return angle > 120
 
     def calculate_push_target(self, ball_pos, goal_pos, push_distance=0.15):
         ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
@@ -552,15 +439,14 @@ class Agent(Base_Agent):
         return np.array(ball_pos) + push_direction * push_distance
 
     def execute_wait_behavior(self, strategyData):
-        if not self.should_wait_for_pass():
-            return False
+        if not self.waiting_for_pass:
+            return self.execute_dribble_behavior(strategyData)
             
-        drawer = self.world.draw
         wait_pos = strategyData.mypos
         
         if self.enable_draw:
-            drawer.circle(wait_pos, 0.4, 2, drawer.Color.cyan, "waiting_position")
-            drawer.annotation(wait_pos, "WAITING FOR PASS", drawer.Color.cyan, "waiting_label")
+            self.world.draw.circle(wait_pos, 0.4, 2, self.world.draw.Color.cyan, "waiting_position")
+            self.world.draw.annotation(wait_pos, "WAITING FOR PASS", self.world.draw.Color.cyan, "waiting_label")
         
         teammate_positions_dict = self.get_teammate_positions_dict(strategyData)
         if self.pass_sender_id in teammate_positions_dict:
@@ -569,8 +455,7 @@ class Agent(Base_Agent):
         else:
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(self.world.ball_abs_pos[:2])
             
-        self.move(wait_pos, orientation)
-        return True
+        return self.move(wait_pos, orientation)
 
     def initiate_pass_to_player(self, target_id, target_pos, strategyData):
         ball_pos = self.world.ball_abs_pos[:2]
@@ -580,17 +465,15 @@ class Agent(Base_Agent):
             if self.enable_draw:
                 self.world.draw.annotation(strategyData.mypos, "TARGET TOO CLOSE - DRIBBLING", 
                                         self.world.draw.Color.orange, "pass_cancelled")
-            self.execute_dribble_behavior(strategyData)
-            return True
+            return self.execute_dribble_behavior(strategyData)
         
         self.broadcast_pass_intent(target_id, target_pos)
         
         if self.enable_draw:
-            drawer = self.world.draw
             ball_pos = self.world.ball_abs_pos[:2]
-            drawer.line(ball_pos, target_pos, 3, drawer.Color.green, "pass_target")
-            drawer.annotation(target_pos, f"PASS TO {target_id} ({distance_to_target:.1f}m)", drawer.Color.green, "pass_label")
-            drawer.circle(target_pos, 0.5, 2, drawer.Color.green, "pass_target_circle")
+            self.world.draw.line(ball_pos, target_pos, 3, self.world.draw.Color.green, "pass_target")
+            self.world.draw.annotation(target_pos, f"PASS TO {target_id} ({distance_to_target:.1f}m)", self.world.draw.Color.green, "pass_label")
+            self.world.draw.circle(target_pos, 0.5, 2, self.world.draw.Color.green, "pass_target_circle")
         
         return self.kickTarget(strategyData, strategyData.mypos, target_pos, enable_pass_command=True)
 
@@ -742,7 +625,7 @@ class Agent(Base_Agent):
     def get_closest_player_to_ball(self, strategyData):
         point_preferences, _ = role_assignment(strategyData.teammate_positions, 
                                              GenerateFormation(strategyData.play_mode, 
-                                                             self.world.ball_abs_pos[:2], self.world))
+                                                             self.world.ball_abs_pos[:2], self.world), ball_position=self.world.ball_abs_pos[:2] )
         closest_players = self.players_by_distance(point_preferences, self.world.ball_abs_pos[:2])
         return closest_players[0] if closest_players else None
 
@@ -927,27 +810,17 @@ class Agent(Base_Agent):
         return distances
 
     def select_skill(self, strategyData):
-        # Handle waiting for pass - HIGHEST PRIORITY
-        if self.execute_wait_behavior(strategyData):
-            return
-
-        # Handle pass initiation
-        if self.execute_pass_behavior(strategyData):
-            return
-
-        # Default role assignment and formation logic
-        if strategyData.active_player_unum == strategyData.robot_model.unum and self.enable_draw:
-            self.world.draw.annotation((0, 10.5), "Role Assignment Phase", self.world.draw.Color.yellow, "status")
+        if self.waiting_for_pass:
+            return self.execute_wait_behavior(strategyData)
 
         formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
-        point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions)
+        point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions, self.world.ball_abs_pos[:2])
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
         strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
 
         if self.enable_draw:
             self.world.draw.line(strategyData.mypos, strategyData.my_desired_position, 2, self.world.draw.Color.blue, "target line")
 
-        # Formation positioning
         if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1 and not self.waiting_for_pass): 
             final_target = strategyData.my_desired_position
             orientation = strategyData.my_desired_orientation
@@ -1065,25 +938,16 @@ class Agent(Base_Agent):
         closest_players_to_ball = self.players_by_distance(point_preferences, ball_pos)
         ball_carrier = closest_players_to_ball[0]
 
-        # Game is playing - default behavior
         if strategyData.play_mode == self.world.M_PLAY_ON:
             ball_pos = self.world.ball_abs_pos[:2]
             my_number = strategyData.player_unum
             
-            # Ball carrier logic - PRIORITIZE SHOOTING
             if my_number == self.get_closest_player_to_ball(strategyData) or self.is_ball_carrier:
-                # First check if we should shoot
-                if self.execute_shooting_behavior(strategyData):
-                    return True
-                
-                # If not shooting, check for passing
-                if self.execute_pass_behavior(strategyData):
-                    return True
-                
-                # Default: use dribbling behavior
-                return self.execute_dribble_behavior(strategyData)
+                if self.should_shoot_at_goal(strategyData):
+                    return self.execute_shooting_behavior(strategyData)
+                else:
+                    return self.execute_pass_behavior(strategyData)
             else:
-                # Not ball carrier - move to formation position
                 strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(
                     point_preferences[self.get_closest_player_to_ball(strategyData)]
                 )

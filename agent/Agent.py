@@ -226,6 +226,50 @@ class Agent(Base_Agent):
         else:
             return self.fat_proxy_kick()
 
+    def calculate_distances_detailed(self, opponent_positions, ball_position):
+        """
+        Calculate the smallest distance between all opponents and the ball
+        
+        Args:
+            opponent_positions: List of opponent positions in form [x, y] or None
+            ball_position: Ball position in form [x, y]
+        
+        Returns:
+            dict: {'min_distance': float, 'closest_opponent_index': int, 'closest_opponent_pos': list}
+        """
+        if not opponent_positions or ball_position is None:
+            return {'min_distance': None, 'closest_opponent_index': None, 'closest_opponent_pos': None}
+        
+        min_distance = float('inf')
+        closest_opponent_index = None
+        closest_opponent_pos = None
+        
+        for i, opp_pos in enumerate(opponent_positions):
+            if opp_pos is not None:
+                # Calculate Euclidean distance
+                distance = ((opp_pos[0] - ball_position[0]) ** 2 + 
+                        (opp_pos[1] - ball_position[1]) ** 2) ** 0.5
+                
+                if distance < min_distance:
+                    min_distance = distance
+                    closest_opponent_index = i
+                    closest_opponent_pos = opp_pos
+        
+        # If no valid opponent positions were found
+        if min_distance == float('inf'):
+            return {'min_distance': None, 'closest_opponent_index': None, 'closest_opponent_pos': None}
+        
+        return {
+            'min_distance': min_distance,
+            'closest_opponent_index': closest_opponent_index,
+            'closest_opponent_pos': closest_opponent_pos
+        }
+
+        
+
+
+
+
     def think_and_send(self):
         behavior = self.behavior
         strategyData = Strategy(self.world)
@@ -233,6 +277,13 @@ class Agent(Base_Agent):
 
         strategyData.opponent_positions = [x if x is not None else [-16,0] for x in strategyData.opponent_positions]
         strategyData.teammate_positions = [x if x is not None else [-16,0] for x in strategyData.teammate_positions]
+
+        detailed_info = self.calculate_distances_detailed(strategyData.opponent_positions, self.world.ball_abs_pos[:2])
+        strategyData.opp_dist_to_ball = detailed_info['min_distance']
+        detailed_info = self.calculate_distances_detailed(strategyData.teammate_positions, self.world.ball_abs_pos[:2])
+        strategyData.team_dist_to_ball = detailed_info['min_distance']
+        
+
 
         if strategyData.play_mode == self.world.M_GAME_OVER:
             pass
@@ -309,7 +360,7 @@ class Agent(Base_Agent):
         enemy_distances = self.get_enemy_distances(ball_pos, strategyData.opponent_positions)
         closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
         
-        should_consider_passing = closest_enemy_distance <= 1.5
+        should_consider_passing = closest_enemy_distance <= 3.0
         
         if not should_consider_passing:
             return self.execute_dribble_behavior(strategyData)
@@ -461,7 +512,7 @@ class Agent(Base_Agent):
         ball_pos = self.world.ball_abs_pos[:2]
         distance_to_target = np.linalg.norm(np.array(target_pos) - np.array(ball_pos))
         
-        if distance_to_target < 4.0 and distance_to_target > 1.5:
+        if distance_to_target < 8.0 and distance_to_target > 1.5:
             if self.enable_draw:
                 self.world.draw.annotation(strategyData.mypos, "TARGET TOO CLOSE - DRIBBLING", 
                                         self.world.draw.Color.orange, "pass_cancelled")
@@ -623,9 +674,9 @@ class Agent(Base_Agent):
     # ==================== UTILITY METHODS ====================
 
     def get_closest_player_to_ball(self, strategyData):
-        point_preferences, _ = role_assignment(strategyData.teammate_positions, 
+        point_preferences= role_assignment(strategyData.teammate_positions, 
                                              GenerateFormation(strategyData.play_mode, 
-                                                             self.world.ball_abs_pos[:2], self.world), ball_position=self.world.ball_abs_pos[:2] )
+                                                             self.world.ball_abs_pos[:2], self.world, strategyData), ball_position=self.world.ball_abs_pos[:2] )
         closest_players = self.players_by_distance(point_preferences, self.world.ball_abs_pos[:2])
         return closest_players[0] if closest_players else None
 
@@ -813,8 +864,8 @@ class Agent(Base_Agent):
         if self.waiting_for_pass:
             return self.execute_wait_behavior(strategyData)
 
-        formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world)
-        point_preferences, formation_number = role_assignment(strategyData.teammate_positions, formation_positions, self.world.ball_abs_pos[:2])
+        formation_positions = GenerateFormation(strategyData.play_mode, self.world.ball_abs_pos[:2], self.world, strategyData)
+        point_preferences = role_assignment(strategyData.teammate_positions, formation_positions, self.world.ball_abs_pos[:2])
         strategyData.my_desired_position = point_preferences[strategyData.player_unum]
         strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(strategyData.my_desired_position)
 

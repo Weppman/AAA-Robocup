@@ -1,7 +1,7 @@
 import numpy as np
 import random
 
-def GenerateFormation(gameState, ballPosition, world):
+def GenerateFormation(gameState, ballPosition, world, strategyData):
 
 
 
@@ -14,6 +14,10 @@ def GenerateFormation(gameState, ballPosition, world):
     # M_BEFORE_KICKOFF = 18
     # M_GAME_OVER = 19
 
+
+
+
+
     if (gameState == world.M_OUR_KICKOFF):
         return our_kickoff()
     elif (gameState == world.M_OUR_CORNER_KICK):
@@ -25,7 +29,7 @@ def GenerateFormation(gameState, ballPosition, world):
     elif(gameState == world.M_OUR_GOAL_KICK):
         return our_goal_kick(ballPosition)
     elif(gameState == world.M_PLAY_ON):
-        return play_on(ballPosition)
+        return play_on(ballPosition,strategyData)
     elif(gameState == world.M_OUR_KICK_IN):
         return our_kick_in(ballPosition)
     elif(gameState == world.M_THEIR_KICK_IN):
@@ -66,15 +70,96 @@ def their_kickoff():
     ]
     return formation
 
-def play_on(ballPosition):
+def setup_defensive_positions_aggressive_left(opponent_positions, ball_position, num_allies=5):
+    """
+    Aggressive marking from left side - positions closer to opponents
+    """
+    FIELD_X_MIN, FIELD_X_MAX = -15, 15
+    FIELD_Y_MIN, FIELD_Y_MAX = -10, 10
+    OUR_GOAL_X = -15
+    
+    valid_opponents = [opp for opp in opponent_positions if opp is not None]
+    defensive_positions = []
+    
+    # Position 1: Goal defender
+    goal_x = OUR_GOAL_X + 1.0
+    
+    if ball_position is not None:
+        ball_y = max(min(ball_position[1], FIELD_Y_MAX - 0.5), FIELD_Y_MIN + 0.5)
+    else:
+        ball_y = 0
+    
+    defensive_positions.append([goal_x, ball_y])
+    
+    # Sort opponents by threat level (highest x = closest to our goal = most threat)
+    valid_opponents.sort(key=lambda opp: -opp[0])
+    
+    # Assign marking positions
+    for i in range(1, num_allies):
+        if i-1 < len(valid_opponents):
+            opp = valid_opponents[i-1]
+            
+            # Position very close to opponent (0.5 units) but between opponent and our goal
+            mark_x = min(opp[0] - 0.5, -8)  # Stay between opponent and our goal
+            mark_x = max(mark_x, goal_x + 2.0)  # Don't get too close to goal
+            
+            mark_y = opp[1]  # Match opponent's y-position closely
+            
+            # Clamp to field
+            mark_x = max(min(mark_x, FIELD_X_MAX - 0.5), FIELD_X_MIN + 0.5)
+            mark_y = max(min(mark_y, FIELD_Y_MAX - 0.5), FIELD_Y_MIN + 0.5)
+            
+            defensive_positions.append([mark_x, mark_y])
+        else:
+            # Zonal defense when no opponents
+            zone_positions = [
+                [-13.5, -4.0],  # Near post
+                [-13.5, 4.0],   # Far post
+                [-11.0, -7.0],  # Left wing
+                [-11.0, 7.0]    # Right wing
+            ]
+            
+            if i-1 < len(zone_positions):
+                defensive_positions.append(zone_positions[i-1])
+            else:
+                defensive_positions.append([goal_x, 0])
+    
+    return defensive_positions
 
-    formation = [
-        np.array([-14.5, 0]),    # Goalkeeper
-        np.array([ballPosition[0]-1, ballPosition[1]+3]),  # Left Defender
-        np.array([ballPosition[0]-1, ballPosition[1]-3]),   # Right Defender
-        np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
-        np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
-    ]
+
+def play_on(ballPosition,strategyData):
+
+
+    if strategyData.team_dist_to_ball == None or strategyData.opp_dist_to_ball == None:
+        formation = [
+            np.array([-14.5, 0]),    # Goalkeeper
+            np.array([ballPosition[0]-1, ballPosition[1]+3]),  # Left Defender
+            np.array([ballPosition[0]-1, ballPosition[1]-3]),   # Right Defender
+            np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
+            np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
+        ]
+        return formation
+
+    if strategyData.team_dist_to_ball <= strategyData.opp_dist_to_ball:
+        formation = [
+            np.array([-14.5, 0]),    # Goalkeeper
+            np.array([ballPosition[0]-1, ballPosition[1]+3]),  # Left Defender
+            np.array([ballPosition[0]-1, ballPosition[1]-3]),   # Right Defender
+            np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
+            np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
+        ]
+    else:
+        formation = setup_defensive_positions_aggressive_left(strategyData.opponent_positions, ballPosition, num_allies=5)
+        print("FORMATION POSITIONS: ", formation)
+        print("OPPONENT POSITIONS: ", strategyData.opponent_positions)
+
+
+
+
+
+
+
+
     return formation 
 
 def our_corner(ballPosition):

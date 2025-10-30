@@ -46,7 +46,7 @@ class Agent(Base_Agent):
         self.BALL_CARRIER_DISTANCE = 0.5  # meters to be considered ball carrier
 
         # Dribbling alignment parameters
-        self.dribble_alignment_angle = 0.1  # degrees tolerance for alignment
+        self.dribble_alignment_angle = 5  # degrees tolerance for alignment
         self.dribble_behind_distance = 0.3  # distance behind ball for dribbling
 
         # Shooting parameters
@@ -265,11 +265,6 @@ class Agent(Base_Agent):
             'closest_opponent_pos': closest_opponent_pos
         }
 
-        
-
-
-
-
     def think_and_send(self):
         behavior = self.behavior
         strategyData = Strategy(self.world)
@@ -345,8 +340,8 @@ class Agent(Base_Agent):
             if self.enable_draw:
                 self.world.draw.annotation(my_pos, "SHOOTING!", self.world.draw.Color.red, "shot_attempt")
                 self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shot_line")
-            
-            return self.kickTarget(strategyData, my_pos, goal_pos, enable_pass_command=False)
+
+            return self.kickTarget(strategyData, [round(my_pos[0],1),round(my_pos[1],1)], goal_pos, enable_pass_command=False)
         else:
             return self.execute_dribble_behavior(strategyData)
 
@@ -435,7 +430,9 @@ class Agent(Base_Agent):
         else:
             reposition_target = ideal_position
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
-            
+            if ball_pos[0] < my_pos[0]:
+                reposition_target = self.calculate_avoidance_waypoint(my_pos, reposition_target, ball_pos, safe_distance=0.35)
+            print(f"Repositioning for dribble: dist to ball {distance_to_ball:.2f}, aligned: {is_properly_aligned}")
             if self.enable_draw:
                 self.world.draw.clear("dribble")
                 self.world.draw.line(my_pos, reposition_target, 2, self.world.draw.Color.cyan, "dribble")
@@ -881,7 +878,7 @@ class Agent(Base_Agent):
         if self.enable_draw:
             self.world.draw.line(strategyData.mypos, strategyData.my_desired_position, 2, self.world.draw.Color.blue, "target line")
 
-        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1 and not self.waiting_for_pass and strategyData.play_mode != self.world.M_PLAY_ON): 
+        if (not strategyData.IsFormationReady(point_preferences) and strategyData.ball_dist > 1 and not self.waiting_for_pass): 
             final_target = strategyData.my_desired_position
             orientation = strategyData.my_desired_orientation
             current_pos = strategyData.mypos
@@ -1011,7 +1008,7 @@ class Agent(Base_Agent):
                     closest_enemy_distance = enemy_distances[0] if enemy_distances else float('inf')
                     
                     # Pass only if an enemy is close (within 3 meters) or we're under pressure
-                    is_threatened = closest_enemy_distance <= 3.0
+                    is_threatened = closest_enemy_distance <= 1
                     
                     if self.enable_draw:
                         if is_threatened:
@@ -1020,7 +1017,7 @@ class Agent(Base_Agent):
                         else:
                             self.world.draw.annotation(strategyData.mypos, f"SAFE - DRIBBLING (enemy: {closest_enemy_distance:.1f}m)", 
                                                     self.world.draw.Color.green, "threat_status")
-                    
+                    is_threatened = False
                     if is_threatened:
                         return self.execute_pass_behavior(strategyData)
                     else:
@@ -1030,16 +1027,10 @@ class Agent(Base_Agent):
                     point_preferences[self.get_closest_player_to_ball(strategyData)]
                 )
                 return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
-        elif strategyData.play_mode in [self.world.M_OUR_FREE_KICK, self.world.M_OUR_GOAL_KICK, self.world.M_OUR_CORNER_KICK, self.world.M_OUR_KICK_IN]:
+        elif strategyData.play_mode in [self.world.M_OUR_FREE_KICK, self.world.M_OUR_GOAL_KICK, self.world.M_OUR_CORNER_KICK, self.world.M_OUR_KICK_IN, self.world.M_OUR_KICKOFF]:
             ball_pos = self.world.ball_abs_pos[:2]
             if my_number == ball_carrier:
-                if strategyData.IsFormationReady(point_preferences):
                     return self.execute_pass_behavior(strategyData)
-                else:
-                    strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(
-                    point_preferences[self.get_closest_player_to_ball(strategyData)]
-                    )
-                    return self.move(strategyData.my_desired_position, strategyData.my_desired_orientation)
             else:
                 strategyData.my_desired_orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(
                     point_preferences[self.get_closest_player_to_ball(strategyData)]

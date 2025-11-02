@@ -130,8 +130,8 @@ def play_on(ballPosition,strategyData):
     if strategyData.team_dist_to_ball == None or strategyData.opp_dist_to_ball == None:
         formation = [
             np.array([-14.5, 0]),    # Goalkeeper
-            np.array([ballPosition[0]-1, ballPosition[1]+3]),  # Left Defender
-            np.array([ballPosition[0]-1, ballPosition[1]-3]),   # Right Defender
+            np.array([ballPosition[0]-1, min(ballPosition[1]+3, 9.5)]),  # Left Defender
+            np.array([ballPosition[0]-1, max(ballPosition[1]-3, -9.5)]),   # Right Defender
             np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
             np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
         ]
@@ -141,19 +141,19 @@ def play_on(ballPosition,strategyData):
         if ballPosition[1] > 0:
             formation = [
                 np.array([-14.5, 0]),    # Goalkeeper
-                np.array([ballPosition[0]-1, ballPosition[1]+3]),  # Left Defender
-                np.array([ballPosition[0]-1, ballPosition[1]-2.8]),   # Right Defender
+                np.array([ballPosition[0]-1, min(ballPosition[1]+3, 9.5)]),  # Left Defender
+                np.array([ballPosition[0]-1, max(ballPosition[1]-2.8, -9.5)]),   # Right Defender
                 np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
                 np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
             ]
         else:
             formation = [
                 np.array([-14.5, 0]),    # Goalkeeper
-                np.array([ballPosition[0]-1, ballPosition[1]+2.8]),  # Left Defender
-                np.array([ballPosition[0]-1, ballPosition[1]-3]),   # Right Defender
+                np.array([ballPosition[0]-1, min(ballPosition[1]+2.8, 9.5)]),  # Left Defender
+                np.array([ballPosition[0]-1, max(ballPosition[1]-3, -9.5)]),   # Right Defender
                 np.array([ballPosition[0]-0.2,ballPosition[1]]),    # Forward Left
                 np.array([ballPosition[0]-5, ballPosition[1]])      # Forward Right
-            ]
+            ]            
     elif ballPosition[0] <= -12:
         formation = [
             np.array([ballPosition[0], ballPosition[1]]),    # Goalkeeper
@@ -168,17 +168,12 @@ def play_on(ballPosition,strategyData):
 
 
 
-
-
-
-
-
     return formation 
 
 def our_corner(ballPosition):
     if(ballPosition[1] > 0):
         formation = [
-            np.array([-14,0]),
+            np.array([-13,0]),
             np.array([9, -4]),
             np.array([9, 4]),
             np.array([ballPosition[0] - 0.2, ballPosition[1]]),
@@ -186,7 +181,7 @@ def our_corner(ballPosition):
         ]  
     else:
         formation = [
-            np.array([-14,0]),
+            np.array([-13,0]),
             np.array([9, -4]),
             np.array([9, 4]),
             np.array([ballPosition[0] - 0.2, ballPosition[1]]),
@@ -197,7 +192,7 @@ def our_corner(ballPosition):
 def their_corner(ballPosition): 
     if(ballPosition[1] > 0):
         formation = [
-            np.array([-14,0]),
+            np.array([-13,0]),
             np.array([-9, -4]),
             np.array([-9, 4]),
             np.array([ballPosition[0] - 2, ballPosition[1]-3]),
@@ -205,7 +200,7 @@ def their_corner(ballPosition):
         ]  
     else:
         formation = [
-            np.array([-14,0]),
+            np.array([-13,0]),
             np.array([-9, -4]),
             np.array([-9, 4]),
             np.array([ballPosition[0] - 2, ballPosition[1]+3]),

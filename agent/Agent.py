@@ -8,6 +8,7 @@ from strategy.Strategy import Strategy
 from formation.Formation import GenerateFormation
 
 
+
 class Agent(Base_Agent):
     def __init__(self, host:str, agent_port:int, monitor_port:int, unum:int,
                  team_name:str, enable_log, enable_draw, wait_for_server=True, is_fat_proxy=False) -> None:
@@ -50,7 +51,7 @@ class Agent(Base_Agent):
         self.dribble_behind_distance = 0.3  # distance behind ball for dribbling
 
         # Shooting parameters
-        self.SHOOTING_DISTANCE = 6.0  # meters from goal to consider shooting
+        self.SHOOTING_DISTANCE = 5.5  # meters from goal to consider shooting
 
 
 
@@ -341,7 +342,7 @@ class Agent(Base_Agent):
                 self.world.draw.annotation(my_pos, "SHOOTING!", self.world.draw.Color.red, "shot_attempt")
                 self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shot_line")
 
-            return self.kickTarget(strategyData, [round(my_pos[0],1),round(my_pos[1],1)], goal_pos, enable_pass_command=False)
+            return self.kickTarget(strategyData, [round(my_pos[0],1),round(my_pos[1],1)], goal_pos, enable_pass_command=True)
         else:
             return self.execute_dribble_behavior(strategyData)
 
@@ -400,10 +401,13 @@ class Agent(Base_Agent):
     def execute_dribble_behavior(self, strategyData):
         ball_pos = self.world.ball_abs_pos[:2]
         my_pos = strategyData.mypos
-        goal_pos = [15.5, 0]
+         
         
+        
+        goal_pos = [15,5]
+
         distance_to_ball = np.linalg.norm(np.array(my_pos) - np.array(ball_pos))
-        
+
         if distance_to_ball > 0.4:
             if self.enable_draw:
                 self.world.draw.annotation(my_pos, f"APPROACHING BALL: {distance_to_ball:.2f}m", 
@@ -432,7 +436,6 @@ class Agent(Base_Agent):
             orientation = strategyData.GetDirectionRelativeToMyPositionAndTarget(ball_pos)
             if ball_pos[0] < my_pos[0]:
                 reposition_target = self.calculate_avoidance_waypoint(my_pos, reposition_target, ball_pos, safe_distance=0.35)
-            print(f"Repositioning for dribble: dist to ball {distance_to_ball:.2f}, aligned: {is_properly_aligned}")
             if self.enable_draw:
                 self.world.draw.clear("dribble")
                 self.world.draw.line(my_pos, reposition_target, 2, self.world.draw.Color.cyan, "dribble")
@@ -442,7 +445,7 @@ class Agent(Base_Agent):
                 self.world.draw.line(ball_pos, goal_pos, 1, self.world.draw.Color.yellow, "dribble")
                 self.world.draw.annotation(goal_pos, "GOAL", self.world.draw.Color.yellow, "dribble")
             
-            return self.move(reposition_target, orientation=orientation, avoid_obstacles=False)
+            return self.kickTarget(strategyData, my_pos, goal_pos)
         
     def calculate_proper_dribble_position(self, ball_pos, goal_pos):
         ball_to_goal = np.array(goal_pos) - np.array(ball_pos)
@@ -870,7 +873,7 @@ class Agent(Base_Agent):
 
 
 
-        if (self.waiting_for_pass and strategyData.IsFormationReady(point_preferences)) or (self.waiting_for_pass and (strategyData.play_mode == self.world.M_PLAY_ON)):
+        if (self.waiting_for_pass):
             return self.execute_wait_behavior(strategyData)
 
 

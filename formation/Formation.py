@@ -26,6 +26,8 @@ def GenerateFormation(gameState, ballPosition, world, strategyData):
         return their_kickoff()
     elif(gameState == world.M_OUR_FREE_KICK):
         return our_free_kick(ballPosition)
+    elif(gameState == world.M_OUR_PASS):
+        return play_on(ballPosition,strategyData)
     elif(gameState == world.M_OUR_GOAL_KICK):
         return our_goal_kick(ballPosition)
     elif(gameState == world.M_PLAY_ON):
@@ -65,7 +67,7 @@ def their_kickoff():
         np.array([-13,0]),
         np.array([-7.5, -4]),
         np.array([-7.5, 4]),
-        np.array([-2, 2]),
+        np.array([-2.1,0]),
         np.array([-2, -2])
     ]
     return formation
@@ -137,7 +139,7 @@ def play_on(ballPosition,strategyData):
         ]
         return formation
 
-    if strategyData.team_dist_to_ball <= strategyData.opp_dist_to_ball or ballPosition[0] >= 0:
+    if strategyData.team_dist_to_ball <= strategyData.opp_dist_to_ball or ballPosition[0] >= -1.5:
         if ballPosition[1] > 0:
             formation = [
                 np.array([-14.5, 0]),    # Goalkeeper
@@ -162,9 +164,10 @@ def play_on(ballPosition,strategyData):
             np.array([ballPosition[0],ballPosition[1]]),    # Forward Left
             np.array([ballPosition[0], ballPosition[1]]) ]     # Forward Right
     else:
+        print(ballPosition[0], ballPosition[1])
         formation = setup_defensive_positions_aggressive_left(strategyData.opponent_positions, ballPosition, num_allies=5)
-        print("FORMATION POSITIONS: ", formation)
-        print("OPPONENT POSITIONS: ", strategyData.opponent_positions)
+        #print("FORMATION POSITIONS: ", formation)
+        #print("OPPONENT POSITIONS: ", strategyData.opponent_positions)
 
 
 

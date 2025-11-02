@@ -28,7 +28,7 @@ class Agent(Base_Agent):
 
         self.fat_proxy_walk = np.zeros(3) # filtered walk parameters for fat proxy
 
-        self.init_pos = ([-14,0],[-4,2],[-4,1],[-4,-2],[-4,-1],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.5],[-1,6])[unum-1] # initial formation
+        self.init_pos = ([-14,0],[-4,2],[-2.3,0],[-4,-2],[-4,-1],[-5,0],[-5,5],[-1,-6],[-1,-2.5],[-1,2.5],[-1,6])[unum-1] # initial formation
 
         self.current_waypoint = None
         self.final_target = None
@@ -342,7 +342,7 @@ class Agent(Base_Agent):
                 self.world.draw.annotation(my_pos, "SHOOTING!", self.world.draw.Color.red, "shot_attempt")
                 self.world.draw.line(ball_pos, goal_pos, 3, self.world.draw.Color.red, "shot_line")
 
-            return self.kickTarget(strategyData, [round(my_pos[0],1),round(my_pos[1],1)], goal_pos, enable_pass_command=True)
+            return self.kickTarget(strategyData, [round(my_pos[0],1),round(my_pos[1],1)], goal_pos, enable_pass_command=False)
         else:
             return self.execute_dribble_behavior(strategyData)
 
